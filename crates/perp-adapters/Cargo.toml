@@ -1,0 +1,29 @@
+[package]
+name = "perp-adapters"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+arrayvec.workspace = true
+async-trait.workspace = true
+hex.workspace = true
+hmac.workspace = true
+perp-core.workspace = true
+perp-execution.workspace = true
+perp-market-data.workspace = true
+perp-transport.workspace = true
+reqwest.workspace = true
+rust_decimal.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+simd-json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+rust_decimal_macros.workspace = true

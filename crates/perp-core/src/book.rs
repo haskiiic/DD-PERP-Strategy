@@ -1,6 +1,6 @@
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{btree_map, BTreeMap};
 use thiserror::Error;
 
 use crate::types::{Notional, Price, Quantity, Side, TimestampMs};
@@ -18,6 +18,22 @@ impl PriceLevel {
 
     pub fn notional(&self) -> Notional {
         self.price * self.quantity
+    }
+}
+
+enum TakerLevels<'a> {
+    Buy(btree_map::Iter<'a, Price, Quantity>),
+    Sell(std::iter::Rev<btree_map::Iter<'a, Price, Quantity>>),
+}
+
+impl<'a> Iterator for TakerLevels<'a> {
+    type Item = (&'a Price, &'a Quantity);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        match self {
+            Self::Buy(iter) => iter.next(),
+            Self::Sell(iter) => iter.next(),
+        }
     }
 }
 
@@ -108,9 +124,9 @@ impl LocalOrderBook {
             return Err(VwapError::NonPositiveTargetNotional);
         }
 
-        let levels: Box<dyn Iterator<Item = (&Price, &Quantity)> + '_> = match taker_side {
-            Side::Buy => Box::new(self.asks.iter()),
-            Side::Sell => Box::new(self.bids.iter().rev()),
+        let levels = match taker_side {
+            Side::Buy => TakerLevels::Buy(self.asks.iter()),
+            Side::Sell => TakerLevels::Sell(self.bids.iter().rev()),
         };
 
         let mut remaining_notional = target_notional;

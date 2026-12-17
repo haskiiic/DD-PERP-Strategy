@@ -2,7 +2,7 @@
 
 本文档对应 PR #2 的 Data Ingestion & Network Acceleration 层，目标是把跨所永续套利引擎从“普通 WebSocket + serde_json + 通用 Tokio 任务”的普通架构，升级为可控、可测量、可扩展到 FIX/SBE/Colocation 的低延迟架构。
 
-> 当前落地状态：SIMD/fixed-capacity depth decoder、preallocated frame arena、统一 `Transport` trait、fast TCP connector、TCP_NODELAY/缓冲区/SO_BUSY_POLL 配置入口、FIX/SBE 解析骨架、CPU affinity 管理器和 Criterion benchmark 已实现。生产级 TLS、kernel-bypass、交易所私有二进制 adapter 仍属于后续 venue-specific 工程。
+> 当前落地状态：SIMD/fixed-capacity depth decoder、preallocated frame arena、统一 `Transport` trait、fast TCP connector、TCP_NODELAY/缓冲区/SO_BUSY_POLL 配置入口、rustls/aws-lc `WssTransport`、FIX/SBE 解析骨架、CPU affinity 管理器和 Criterion benchmark 已实现。kernel-bypass、kTLS/hardware TLS offload、交易所私有二进制 adapter 仍属于后续 venue-specific 工程。
 
 ## 1. 延迟预算与热路径定义
 
@@ -134,19 +134,19 @@ pub trait Transport: Send {
 
 `perp-market-data` re-export 为 `MarketDataTransport`，`perp-execution` re-export 为 `ExecutionTransport`，避免行情和下单各自发明一套连接抽象。执行侧还实现了 `TransportExecutionGateway`：venue adapter 只需提供 `OrderCodec` 与具体 transport；TX/RX buffer 在 gateway 初始化时一次性分配并随互斥锁复用，热路径不再按订单分配缓冲区。
 
-### 4.2 WsTransport
+### 4.2 WsTransport / WssTransport
 
-`WsTransport` 当前实现 plain `ws://` fast-path 骨架：
+`WsTransport` 实现 plain `ws://` fast-path；`WssTransport` 实现生产公网 `wss://`：
 
-1. 先通过 `connect_fast_tcp` 建立调优后的 TCP。
-2. 在该 stream 上执行 websocket handshake。
-3. 收包写入调用方提供的 buffer。
+1. 先通过 `connect_fast_tcp` 建立调优后的 TCP，确保 TLS 之前已设置 buffer/NODELAY。
+2. 使用 rustls + aws-lc-rs 与 `webpki-roots` 完成 TLS handshake，再执行 websocket handshake。
+3. 收包写入调用方提供的 buffer；protocol ping/pong RTT 记录纳秒/微秒级 `Duration`。
+4. UTF-8 payload 以 websocket text frame 发送，非 UTF-8 以 binary frame 发送，兼容 Bybit JSON control messages 与二进制协议。
 
 限制：
 
-- 当前骨架明确拒绝 `wss://`。
-- 生产 TLS 不能简单“先普通 TCP 再包 TLS”就结束，因为 TLS handshake/write/read 也会引入 jitter；应评估 `rustls`、kernel TLS、硬件 TLS offload 或交易所内网明文专线。
-- tungstenite 的异步消息所有权模型意味着发送侧仍可能有一次 frame buffer copy；极致路径应转向 contiguous encode buffer + vectored write 或二进制协议。
+- rustls/aws-lc 已可用于真实 WSS，但 TLS handshake/write/read 仍会引入 jitter；Colo 阶段应实测 rustls vs OpenSSL vs kTLS/hardware offload 或交易所内网专线。
+- tungstenite 的异步消息所有权模型意味着发送侧仍可能有一次 frame buffer copy；极致路径应转向 contiguous encode buffer + vectored write 或二进制/SBE 协议。
 
 ### 4.3 FixTransport
 
@@ -408,5 +408,5 @@ Tokio multi-thread runtime 默认 work stealing，任务可能跨 core 迁移。
 - [ ] 99.9th ingress→signal latency。
 - [ ] 99.9th signal→wire order latency。
 - [ ] IRQ/NUMA/CPU isolation 验证。
-- [ ] TLS/专线/kernel bypass 实测对比。
+- [ ] rustls/aws-lc vs OpenSSL vs kTLS/专线/kernel bypass 实测对比。
 - [ ] 路由劣化自动熔断。

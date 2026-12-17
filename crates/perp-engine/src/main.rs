@@ -1,18 +1,26 @@
+use perp_adapters::binance::{BinanceAdapterConfig, BinanceMarketDataConnector, BINANCE_VENUE};
+use perp_adapters::bybit::{BybitAdapterConfig, BybitMarketDataConnector, BYBIT_VENUE};
+use perp_adapters::{build_execution_clients, ExecutionClients, ExecutionMode};
+use perp_core::Instrument;
 use perp_execution::AtomicExecutionConfig;
-use perp_market_data::{FrameArena, MarketDataEvent, OrderBookAssembler};
+use perp_market_data::{FrameArena, MarketDataConnector, MarketDataEvent, OrderBookAssembler};
 use perp_risk::MarginGuardConfig;
 use perp_runtime::{CoreAffinityManager, RuntimeAffinityConfig};
 use perp_transport::TcpTuning;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct EngineConfig {
     pub execution: AtomicExecutionConfig,
     pub margin_guard: MarginGuardConfig,
     pub affinity: RuntimeAffinityConfig,
     pub tcp: TcpTuning,
+    pub binance: BinanceAdapterConfig,
+    pub bybit: BybitAdapterConfig,
+    pub binance_symbols: Vec<String>,
+    pub bybit_symbols: Vec<String>,
     pub market_data_channel_capacity: usize,
     pub ingress_frame_count: usize,
     pub ingress_frame_len: usize,
@@ -25,6 +33,10 @@ impl Default for EngineConfig {
             margin_guard: MarginGuardConfig::default(),
             affinity: RuntimeAffinityConfig::default(),
             tcp: TcpTuning::default(),
+            binance: BinanceAdapterConfig::default(),
+            bybit: BybitAdapterConfig::default(),
+            binance_symbols: Vec::new(),
+            bybit_symbols: Vec::new(),
             market_data_channel_capacity: 4096,
             ingress_frame_count: 128,
             ingress_frame_len: 64 * 1024,
@@ -55,6 +67,7 @@ pub struct Engine {
     books: OrderBookAssembler,
     market_data_tx: mpsc::Sender<MarketDataEvent>,
     ingress_frames: FrameArena,
+    execution_clients: Option<ExecutionClients>,
 }
 
 impl Engine {
@@ -68,6 +81,7 @@ impl Engine {
                     config.ingress_frame_count,
                     config.ingress_frame_len,
                 ),
+                execution_clients: None,
             },
             market_data_rx,
         )
@@ -81,23 +95,96 @@ impl Engine {
         self.market_data_tx.clone()
     }
 
+    pub fn set_execution_clients(&mut self, clients: ExecutionClients) {
+        self.execution_clients = Some(clients);
+    }
+
+    pub fn execution_clients(&self) -> Option<&ExecutionClients> {
+        self.execution_clients.as_ref()
+    }
+
     pub fn apply_market_data(&mut self, event: &MarketDataEvent) {
+        if let MarketDataEvent::Disconnected {
+            venue,
+            reason,
+            timestamp_ms,
+        } = event
+        {
+            tracing::warn!(venue = %venue, reason = %reason, timestamp_ms, "venue market data disconnected; adapter is resynchronizing");
+        }
         if let Err(err) = self.books.apply(event) {
             tracing::warn!(error = %err, "market data event rejected");
         }
     }
 }
 
+fn forward_market_data(
+    mut adapter_rx: mpsc::Receiver<MarketDataEvent>,
+    engine_tx: mpsc::Sender<MarketDataEvent>,
+) {
+    tokio::spawn(async move {
+        while let Some(event) = adapter_rx.recv().await {
+            if engine_tx.send(event).await.is_err() {
+                break;
+            }
+        }
+    });
+}
+
 #[tokio::main]
 async fn main() {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+        )
+        .init();
     let config = match std::env::var("PERP_ENGINE_CONFIG") {
         Ok(path) => EngineConfig::load(std::path::Path::new(&path)).expect("invalid engine config"),
         Err(_) => EngineConfig::default(),
     };
     CoreAffinityManager::new(config.affinity).expect("invalid CPU affinity configuration");
-    let (mut engine, mut market_data_rx) = Engine::new(config);
-    println!("perp-carry-engine skeleton started; waiting for venue adapters");
 
+    let binance_config = config.binance.clone();
+    let bybit_config = config.bybit.clone();
+    let binance_symbols = config.binance_symbols.clone();
+    let bybit_symbols = config.bybit_symbols.clone();
+    let live_execution_enabled = config.binance.execution_mode == ExecutionMode::Live
+        || config.bybit.execution_mode == ExecutionMode::Live;
+    let (mut engine, mut market_data_rx) = Engine::new(config);
+
+    match build_execution_clients(&binance_config, &bybit_config).await {
+        Ok(clients) => engine.set_execution_clients(clients),
+        Err(err) if live_execution_enabled => {
+            panic!("live execution requested but client initialization failed: {err}")
+        }
+        Err(err) => tracing::warn!(error = %err, "execution clients disabled"),
+    }
+
+    if !binance_symbols.is_empty() {
+        let connector = BinanceMarketDataConnector::new(binance_config);
+        let instruments = binance_symbols
+            .iter()
+            .map(|symbol| Instrument::new(BINANCE_VENUE, symbol.clone()))
+            .collect();
+        match connector.subscribe_l2(instruments).await {
+            Ok(rx) => forward_market_data(rx, engine.market_data_sender()),
+            Err(err) => tracing::warn!(error = %err, "failed to start Binance market data"),
+        }
+    }
+    if !bybit_symbols.is_empty() {
+        let connector = BybitMarketDataConnector::new(bybit_config);
+        let instruments = bybit_symbols
+            .iter()
+            .map(|symbol| Instrument::new(BYBIT_VENUE, symbol.clone()))
+            .collect();
+        match connector.subscribe_l2(instruments).await {
+            Ok(rx) => forward_market_data(rx, engine.market_data_sender()),
+            Err(err) => tracing::warn!(error = %err, "failed to start Bybit market data"),
+        }
+    }
+
+    println!("perp-carry-engine started; venue adapters active");
     while let Some(event) = market_data_rx.recv().await {
         engine.apply_market_data(&event);
     }
@@ -153,5 +240,9 @@ mod tests {
                 .unwrap();
         assert_eq!(config.affinity.execution_core, Some(5));
         assert!(config.tcp.tcp_nodelay);
+        assert_eq!(config.binance.execution_mode, ExecutionMode::DryRun);
+        assert_eq!(config.bybit.execution_mode, ExecutionMode::DryRun);
+        assert_eq!(config.binance_symbols, vec!["BTCUSDT"]);
+        assert_eq!(config.bybit_symbols, vec!["BTCUSDT"]);
     }
 }
