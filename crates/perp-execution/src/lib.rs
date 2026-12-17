@@ -1,3 +1,8 @@
+pub mod transport_gateway;
+
+pub use perp_transport::Transport as ExecutionTransport;
+pub use transport_gateway::{OrderCodec, TransportExecutionGateway};
+
 use async_trait::async_trait;
 use perp_core::{ExecutionReport, OrderRequest, OrderType, Price, Quantity, Side, TimeInForce};
 use rust_decimal::Decimal;
@@ -70,7 +75,7 @@ impl PairExecutionOutcome {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct AtomicExecutionConfig {
     pub leg_timeout_ms: u64,
     pub chase_slippage_bps: u32,

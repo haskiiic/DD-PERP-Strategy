@@ -1,3 +1,12 @@
+pub mod fast_depth;
+pub mod fast_ingest;
+
+pub use fast_depth::{
+    decode_depth_update_simd, FastDepthUpdate, FrameArena, FrameArenaError, DEFAULT_DEPTH_CAPACITY,
+};
+pub use fast_ingest::{FastDepthIngestor, FastIngestError};
+pub use perp_transport::Transport as MarketDataTransport;
+
 use async_trait::async_trait;
 use perp_core::{Instrument, LocalOrderBook, PriceLevel, Side, TimestampMs};
 use serde::{Deserialize, Serialize};
