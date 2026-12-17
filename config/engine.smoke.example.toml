@@ -29,7 +29,9 @@ reconnect_delay_ms = 250
 heartbeat_timeout_ms = 1000
 
 [strategy]
-target_notional = "20"
+# 200 keeps even the deterministic half-fill flatten residual comfortably above
+# Binance BTCUSDT min_notional=50 after cross-venue step truncation.
+target_notional = "200"
 binance_taker_fee_rate = "0.0005"
 bybit_taker_fee_rate = "0.00055"
 slippage_buffer = "0.02"
@@ -61,3 +63,18 @@ connect_timeout_ms = 2000
 tcp_nodelay = true
 recv_buffer_bytes = 4194304
 send_buffer_bytes = 1048576
+
+# Geo-blocked dry-run smoke fallback only. Production/live startup must fetch
+# authoritative metadata; these values mirror BTCUSDT mainnet filters observed
+# from Binance/Bybit and let this repository's smoke run from restricted IPs.
+[instrument_filters."binance-usdm:BTCUSDT"]
+tick_size = "0.10"
+step_size = "0.001"
+min_qty = "0.001"
+min_notional = "50"
+
+[instrument_filters."bybit-linear:BTCUSDT"]
+tick_size = "0.10"
+step_size = "0.001"
+min_qty = "0.001"
+min_notional = "5"

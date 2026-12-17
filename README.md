@@ -40,7 +40,57 @@ PERP_ENGINE_CONFIG=config/engine.example.toml cargo run -p perp-engine
 ./scripts/smoke-e2e.sh 12s
 ```
 
-`engine.smoke.example.toml` 使用 Binance mainnet partial top-20 websocket snapshot fallback（仍不走 REST、不发真实订单），因为部分机房/地区会被 `fapi.binance.com` REST 返回 451；生产全量深度仍默认使用严格 REST snapshot + incremental `pu/u` 同步。终端 smoke 应出现 `QUOTE`、`SIGNAL`、`FILL`、`EXEC`、`SUMMARY`、`DECISION_LATENCY`、`PAIR_LATENCY` 与 `ORDER_LATENCY` 行；`dir=S:BIN/B:BYB` 表示做空 Binance、做多 Bybit，反向则相反。当前 runner 面向 dry-run 串联验证；开启 live 前仍需接入两所 instrument filters（tickSize/stepSize/minQty）并统一量化订单价格与数量。
+`engine.smoke.example.toml` 使用 Binance mainnet partial top-20 websocket snapshot fallback（仍不走 REST、不发真实订单），因为部分机房/地区会被 `fapi.binance.com` REST 返回 451；生产全量深度仍默认使用严格 REST snapshot + incremental `pu/u` 同步。终端 smoke 应出现 `QUOTE`、`SIGNAL`、`FILL`、`EXEC`、`SUMMARY`、`DECISION_LATENCY`、`PAIR_LATENCY` 与 `ORDER_LATENCY` 行；`dir=S:BIN/B:BYB` 表示做空 Binance、做多 Bybit，反向则相反。smoke 中的 `[instrument_filters."venue:symbol"]` 只是受限网络下的 dry-run fallback；live 模式不会使用这些静态覆盖值。
+
+### 生产部署与实盘配置（Rust engine）
+
+启动时 engine 会拉取并缓存权威 instrument metadata：
+
+| Venue | Public metadata endpoint | 缓存字段 |
+| --- | --- | --- |
+| Binance USDT-M | `GET /fapi/v1/exchangeInfo` | `tick_size`、`step_size`、`min_qty`、`min_notional` |
+| Bybit V5 Linear | `GET /v5/market/instruments-info` | `tick_size`、`step_size`、`min_qty`、`min_notional` |
+
+所有订单在 gateway 编码与网络提交前都会经过统一 precision/notional normalizer：买单限价按 `tick_size` 向下截断、卖单限价向上截断；数量按 `step_size` 向下截断；跨所双腿数量先对齐到两边 step 的最小公倍数；随后校验 `min_qty` 与 `min_notional`（market reduce-only 使用本地 `reference_price` 估算）。不满足规则的订单会在本地拒绝，不会发送到交易所。
+
+实盘只能通过环境变量注入密钥，严禁写入 TOML、命令行历史或仓库：
+
+```bash
+# 交互式输入，避免密钥进入 shell 命令行/历史；生产建议使用 secret manager 或 systemd EnvironmentFile。
+read -r -s -p 'BINANCE_API_KEY: ' BINANCE_API_KEY; export BINANCE_API_KEY; echo
+read -r -s -p 'BINANCE_API_SECRET: ' BINANCE_API_SECRET; export BINANCE_API_SECRET; echo
+read -r -s -p 'BYBIT_API_KEY: ' BYBIT_API_KEY; export BYBIT_API_KEY; echo
+read -r -s -p 'BYBIT_API_SECRET: ' BYBIT_API_SECRET; export BYBIT_API_SECRET; echo
+```
+
+生产 TOML 最小改动：
+
+```toml
+binance_symbols = ["BTCUSDT"]
+bybit_symbols  = ["BTCUSDT"]
+
+[binance]
+execution_mode = "live"
+rest_endpoint = "https://fapi.binance.com"
+public_ws_endpoint = "wss://fstream.binance.com/public/ws"
+market_ws_endpoint = "wss://fstream.binance.com/market/ws"
+use_partial_book_snapshots = false  # 生产必须保持严格 REST snapshot + pu/u sync
+
+[bybit]
+execution_mode = "live"
+rest_endpoint = "https://api.bybit.com"
+category = "linear"
+```
+
+建议上线顺序：
+
+1. 在目标机房执行 `cargo test --workspace` 与 `./scripts/smoke-e2e.sh 12s`，确认 metadata 拉取、WSS、RTT 与 SIGINT 摘要正常。
+2. 先用 `dry_run` 对比生产行情的 `QUOTE/SIGNAL` 日志至少一个资金费周期；确认 `target_notional` 大于两腿 `min_notional` 且数量对齐后仍满足策略预期。
+3. 使用仅开 Futures/合约交易权限、关闭提现权限、绑定 IP 白名单的独立子账号 API key；生产服务器必须具备稳定 NTP，engine 仍会重复校准 server-clock offset 并后台刷新。
+4. 切 `"live"` 后先以最小可交易名义金额运行，并人工确认首笔双腿回报、持仓方向与 reduce-only flatten 行为。
+5. 部署地域、VPC/direct-connect、内核/IRQ/绑核与 TCP 调优按 [docs/latency-optimization-guide.md](docs/latency-optimization-guide.md) 执行。
+
+当前仍需在投入大资金前完成的运营防线：真实持仓/保证金 reconciliation、强平缓冲联动减仓、账户级 kill-switch 与报警通道。Ctrl+C 会清理本地状态并等待执行任务退出，但不会替你对已存在的交易所持仓做全账户 reconciliation。
 
 ## 🚀 快速开始
 

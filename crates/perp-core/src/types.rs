@@ -74,6 +74,9 @@ pub struct OrderRequest {
     pub time_in_force: TimeInForce,
     pub quantity: Quantity,
     pub limit_price: Option<Price>,
+    /// Local executable/mark price estimate used only for pre-flight notional
+    /// validation and risk decisions. Venue codecs never transmit this field.
+    pub reference_price: Option<Price>,
     pub reduce_only: bool,
     pub created_at_ms: TimestampMs,
 }
@@ -93,6 +96,7 @@ impl OrderRequest {
             time_in_force: TimeInForce::ImmediateOrCancel,
             quantity,
             limit_price: None,
+            reference_price: self.limit_price.or(self.reference_price),
             reduce_only: true,
             created_at_ms,
         }
@@ -163,6 +167,56 @@ pub struct Signal {
 impl Signal {
     pub fn is_actionable(&self, min_net_spread: Price) -> bool {
         self.net_spread >= min_net_spread
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct InstrumentFilters {
+    pub tick_size: Price,
+    pub step_size: Quantity,
+    pub min_qty: Quantity,
+    pub min_notional: Notional,
+}
+
+impl InstrumentFilters {
+    pub fn valid(&self) -> bool {
+        self.tick_size > Decimal::ZERO
+            && self.step_size > Decimal::ZERO
+            && self.min_qty > Decimal::ZERO
+            && self.min_notional >= Decimal::ZERO
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct InstrumentCatalog {
+    filters: std::collections::HashMap<Instrument, InstrumentFilters>,
+}
+
+impl InstrumentCatalog {
+    pub fn insert(
+        &mut self,
+        venue: impl Into<String>,
+        symbol: impl Into<String>,
+        filters: InstrumentFilters,
+    ) {
+        self.filters.insert(Instrument::new(venue, symbol), filters);
+    }
+
+    pub fn get(&self, instrument: &Instrument) -> Option<InstrumentFilters> {
+        self.filters.get(instrument).copied()
+    }
+
+    pub fn contains(&self, venue: &str, symbol: &str) -> bool {
+        self.filters
+            .contains_key(&Instrument::new(venue.to_owned(), symbol.to_owned()))
+    }
+
+    pub fn len(&self) -> usize {
+        self.filters.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.filters.is_empty()
     }
 }
 

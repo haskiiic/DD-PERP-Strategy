@@ -404,6 +404,7 @@ mod tests {
             time_in_force: TimeInForce::ImmediateOrCancel,
             quantity: dec!(0.001),
             limit_price: Some(dec!(70000.0)),
+            reference_price: Some(dec!(70000.0)),
             reduce_only: false,
             created_at_ms: 1,
         };

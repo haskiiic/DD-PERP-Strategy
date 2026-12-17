@@ -1,5 +1,6 @@
 pub mod execution;
 pub mod market;
+pub mod metadata;
 
 pub use execution::{
     bybit_execution_gateway, calibrate_bybit_clock, BybitOrderCodec, BybitRestTransport,
@@ -7,6 +8,7 @@ pub use execution::{
 pub use market::{
     decode_bybit_orderbook_simd, BybitBookSync, BybitMarketDataConnector, BybitOrderBookMessage,
 };
+pub use metadata::{fetch_bybit_instrument_filters, parse_bybit_instruments_info};
 
 use perp_transport::TcpTuning;
 use serde::{Deserialize, Serialize};
