@@ -24,6 +24,14 @@ DD Strategy Bot 是一个免费开源的多平台永续合约策略系统，支�
 - ✅ 支持 StandX、GRVT、VAR 等多个平台
 - ✅ 技术指标计算（ADX 等）
 
+## 🦀 Rust Perp-Perp 套利引擎骨架
+
+仓库根部新增独立 Cargo Workspace，用于工业级跨交易所永续合约基差与资金费率对冲套利系统。架构与状态机设计见 [docs/perp-perp-spread-funding-arbitrage-architecture.md](docs/perp-perp-spread-funding-arbitrage-architecture.md)。
+
+```bash
+cargo test --workspace
+```
+
 ## 🚀 快速开始
 
 ### 下载项目
