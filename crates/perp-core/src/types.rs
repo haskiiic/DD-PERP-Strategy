@@ -62,6 +62,7 @@ pub enum TimeInForce {
     ImmediateOrCancel,
     FillOrKill,
     GoodTillCancel,
+    PostOnly,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

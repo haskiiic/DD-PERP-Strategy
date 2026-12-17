@@ -4,6 +4,30 @@
 market_data_channel_capacity = 4096
 ingress_frame_count = 128
 ingress_frame_len = 65536
+binance_symbols = ["BTCUSDT"]
+bybit_symbols = ["BTCUSDT"]
+
+[binance]
+# Public market data works without credentials. Set BINANCE_API_KEY/BINANCE_API_SECRET
+# and execution_mode = "live" only in a properly isolated production secret environment.
+# Binance's 2026 websocket routing split is intentional: depth belongs to /public,
+# while markPrice belongs to /market.
+public_ws_endpoint = "wss://fstream.binance.com/public/ws"
+market_ws_endpoint = "wss://fstream.binance.com/market/ws"
+execution_mode = "dry_run"
+recv_window_ms = 5000
+reconnect_delay_ms = 250
+heartbeat_timeout_ms = 1000
+
+[bybit]
+# Public market data works without credentials. Set BYBIT_API_KEY/BYBIT_API_SECRET
+# and execution_mode = "live" only in a properly isolated production secret environment.
+execution_mode = "dry_run"
+category = "linear"
+orderbook_depth = 50
+recv_window_ms = 5000
+reconnect_delay_ms = 250
+heartbeat_timeout_ms = 1000
 
 [execution]
 leg_timeout_ms = 75

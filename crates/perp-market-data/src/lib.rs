@@ -2,7 +2,8 @@ pub mod fast_depth;
 pub mod fast_ingest;
 
 pub use fast_depth::{
-    decode_depth_update_simd, FastDepthUpdate, FrameArena, FrameArenaError, DEFAULT_DEPTH_CAPACITY,
+    decode_depth_snapshot_simd, decode_depth_update_simd, DepthSnapshot, FastDepthUpdate,
+    FrameArena, FrameArenaError, DEFAULT_DEPTH_CAPACITY,
 };
 pub use fast_ingest::{FastDepthIngestor, FastIngestError};
 pub use perp_transport::Transport as MarketDataTransport;
@@ -30,9 +31,17 @@ pub enum MarketDataEvent {
         sequence: Option<u64>,
         timestamp_ms: TimestampMs,
     },
+    MarkPrice {
+        instrument: Instrument,
+        mark_price: perp_core::Price,
+        funding_rate: Option<rust_decimal::Decimal>,
+        next_funding_time_ms: Option<TimestampMs>,
+        timestamp_ms: TimestampMs,
+    },
     Heartbeat {
         venue: String,
         timestamp_ms: TimestampMs,
+        rtt_micros: Option<u64>,
     },
     Disconnected {
         venue: String,
@@ -45,10 +54,10 @@ pub enum MarketDataEvent {
 pub enum MarketDataError {
     #[error("missing snapshot for {0}")]
     MissingSnapshot(String),
-    #[error("sequence gap for {instrument}: expected {expected}, got {actual}")]
-    SequenceGap {
+    #[error("sequence regression for {instrument}: previous {previous}, got {actual}")]
+    SequenceRegression {
         instrument: String,
-        expected: u64,
+        previous: u64,
         actual: u64,
     },
     #[error("connector error: {0}")]
@@ -57,7 +66,9 @@ pub enum MarketDataError {
 
 #[derive(Default)]
 pub struct OrderBookAssembler {
-    books: HashMap<String, LocalOrderBook>,
+    // Nested lookup avoids allocating a `venue:symbol` key on every hot-path delta.
+    // Strings are only cloned when a venue/symbol book is first initialized.
+    books: HashMap<String, HashMap<String, LocalOrderBook>>,
 }
 
 impl OrderBookAssembler {
@@ -66,7 +77,9 @@ impl OrderBookAssembler {
     }
 
     pub fn book(&self, instrument: &Instrument) -> Option<&LocalOrderBook> {
-        self.books.get(&book_key(instrument))
+        self.books
+            .get(instrument.venue.0.as_str())
+            .and_then(|books| books.get(instrument.symbol.as_str()))
     }
 
     pub fn apply(
@@ -81,14 +94,15 @@ impl OrderBookAssembler {
                 sequence,
                 timestamp_ms,
             } => {
-                let book = self.books.entry(book_key(instrument)).or_default();
+                let venue_books = self.books.entry(instrument.venue.0.clone()).or_default();
+                let book = venue_books.entry(instrument.symbol.clone()).or_default();
                 book.apply_snapshot(
                     bids.iter().copied(),
                     asks.iter().copied(),
                     *sequence,
                     Some(*timestamp_ms),
                 );
-                Ok(self.books.get(&book_key(instrument)))
+                Ok(self.book(instrument))
             }
             MarketDataEvent::L2Delta {
                 instrument,
@@ -100,15 +114,22 @@ impl OrderBookAssembler {
                 let key = book_key(instrument);
                 let book = self
                     .books
-                    .get_mut(&key)
+                    .get_mut(instrument.venue.0.as_str())
+                    .and_then(|books| books.get_mut(instrument.symbol.as_str()))
                     .ok_or_else(|| MarketDataError::MissingSnapshot(key.clone()))?;
 
+                // Venue connectors validate their native continuity rules
+                // (Binance pu/u chaining, Bybit consecutive u + monotonic seq).
+                // A websocket delta may carry bid and ask sides as separate
+                // normalized events with the same final update id, and one
+                // delta can legitimately aggregate multiple engine updates;
+                // therefore this assembler rejects regressions only rather
+                // than imposing a false `previous + 1` invariant.
                 if let (Some(previous), Some(actual)) = (book.sequence, sequence) {
-                    let expected = previous + 1;
-                    if *actual != expected {
-                        return Err(MarketDataError::SequenceGap {
+                    if *actual < previous {
+                        return Err(MarketDataError::SequenceRegression {
                             instrument: key,
-                            expected,
+                            previous,
                             actual: *actual,
                         });
                     }
@@ -117,9 +138,11 @@ impl OrderBookAssembler {
                 for level in levels {
                     book.apply_delta(*side, *level, *sequence, Some(*timestamp_ms));
                 }
-                Ok(self.books.get(&book_key(instrument)))
+                Ok(self.book(instrument))
             }
-            MarketDataEvent::Heartbeat { .. } | MarketDataEvent::Disconnected { .. } => Ok(None),
+            MarketDataEvent::MarkPrice { .. }
+            | MarketDataEvent::Heartbeat { .. }
+            | MarketDataEvent::Disconnected { .. } => Ok(None),
         }
     }
 }
@@ -191,7 +214,7 @@ mod tests {
     }
 
     #[test]
-    fn detects_sequence_gap() {
+    fn detects_sequence_regression_without_rejecting_equal_or_aggregated_ids() {
         let mut assembler = OrderBookAssembler::new();
         let instrument = Instrument::new("okx", "BTC-USDT-PERP");
         assembler
@@ -203,21 +226,40 @@ mod tests {
                 timestamp_ms: 1,
             })
             .unwrap();
-        let err = assembler
+        assembler
             .apply(&MarketDataEvent::L2Delta {
-                instrument,
+                instrument: instrument.clone(),
+                side: Side::Sell,
+                levels: vec![PriceLevel::new(dec!(99.0), dec!(2.0))],
+                sequence: Some(12),
+                timestamp_ms: 2,
+            })
+            .unwrap();
+        assembler
+            .apply(&MarketDataEvent::L2Delta {
+                instrument: instrument.clone(),
                 side: Side::Buy,
                 levels: vec![PriceLevel::new(dec!(101.0), dec!(2.0))],
                 sequence: Some(12),
                 timestamp_ms: 2,
             })
+            .unwrap();
+
+        let err = assembler
+            .apply(&MarketDataEvent::L2Delta {
+                instrument,
+                side: Side::Buy,
+                levels: vec![PriceLevel::new(dec!(101.0), dec!(2.0))],
+                sequence: Some(11),
+                timestamp_ms: 3,
+            })
             .unwrap_err();
         assert_eq!(
             err,
-            MarketDataError::SequenceGap {
+            MarketDataError::SequenceRegression {
                 instrument: "okx:BTC-USDT-PERP".into(),
-                expected: 11,
-                actual: 12,
+                previous: 12,
+                actual: 11,
             }
         );
     }

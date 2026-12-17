@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/perp-core",
+    "crates/perp-adapters",
     "crates/perp-market-data",
     "crates/perp-strategy",
     "crates/perp-execution",
@@ -18,11 +19,14 @@ repository = "https://github.com/haskiiic/DD-PERP-Strategy"
 
 [workspace.dependencies]
 async-trait = "0.1"
-arrayvec = "0.7"
+arrayvec = { version = "0.7", features = ["serde"] }
 core_affinity = "0.8"
 criterion = "0.8"
 futures-util = "0.3"
+hex = "0.4"
+hmac = "0.12"
 libc = "0.2"
+perp-adapters = { path = "crates/perp-adapters" }
 perp-core = { path = "crates/perp-core" }
 perp-market-data = { path = "crates/perp-market-data" }
 perp-execution = { path = "crates/perp-execution" }
@@ -31,14 +35,21 @@ perp-transport = { path = "crates/perp-transport" }
 perp-runtime = { path = "crates/perp-runtime" }
 rust_decimal = { version = "1", features = ["serde"] }
 rust_decimal_macros = "1"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots", "json"] }
+rustls = "0.23"
+rustls-pki-types = "1"
 ryu = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.10"
 simd-json = "0.19"
 socket2 = "0.6"
 thiserror = "2"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time", "net", "io-util"] }
+tokio-rustls = "0.26"
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake", "stream", "url"] }
 toml = "1"
 tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
 url = "2"
+webpki-roots = "1"

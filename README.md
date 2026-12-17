@@ -28,6 +28,8 @@ DD Strategy Bot 是一个免费开源的多平台永续合约策略系统，支�
 
 仓库根部新增独立 Cargo Workspace，用于工业级跨交易所永续合约基差与资金费率对冲套利系统。架构与状态机设计见 [docs/perp-perp-spread-funding-arbitrage-architecture.md](docs/perp-perp-spread-funding-arbitrage-architecture.md)；SIMD/zero-copy、Transport、绑核、TCP 与 Colocation 调优路径见 [docs/latency-optimization-guide.md](docs/latency-optimization-guide.md)。
 
+首发 venue adapters 覆盖 Binance USDT-M Futures 与 Bybit V5 Linear：WSS depth/mark-price/ticker 订阅、Binance REST snapshot + `pu/u` 连续性重构、Bybit snapshot/delta `u/seq` 校验、HMAC-SHA256 signed order transport、IOC/PostOnly/reduce-only market 映射、server-clock offset calibration、ping RTT 与 dry-run latency distribution。`config/engine.example.toml` 默认 `execution_mode = "dry_run"`；切真实发单时设为 `"live"` 并只通过环境变量注入 `BINANCE_API_KEY/BINANCE_API_SECRET` 与 `BYBIT_API_KEY/BYBIT_API_SECRET`，不要把密钥写入 TOML 或仓库。
+
 ```bash
 cargo test --workspace
 cargo bench -p perp-market-data --bench depth_decode --no-run

@@ -93,6 +93,7 @@ pub const DEFAULT_DEPTH_CAPACITY: usize = 128;
 #[derive(Clone, Debug, PartialEq)]
 pub struct FastDepthUpdate<const N: usize = DEFAULT_DEPTH_CAPACITY> {
     pub first_update_id: Option<u64>,
+    pub previous_update_id: Option<u64>,
     pub last_update_id: u64,
     pub event_time_ms: u64,
     pub bids: ArrayVec<PriceLevel, N>,
@@ -103,6 +104,7 @@ impl<const N: usize> Default for FastDepthUpdate<N> {
     fn default() -> Self {
         Self {
             first_update_id: None,
+            previous_update_id: None,
             last_update_id: 0,
             event_time_ms: 0,
             bids: ArrayVec::new_const(),
@@ -163,6 +165,7 @@ impl<'de, const N: usize> Visitor<'de> for FastDepthVisitor<N> {
         A: serde::de::MapAccess<'de>,
     {
         let mut first_update_id = None;
+        let mut previous_update_id = None;
         let mut last_update_id = None;
         let mut event_time_ms = None;
         let mut bids = None;
@@ -172,6 +175,9 @@ impl<'de, const N: usize> Visitor<'de> for FastDepthVisitor<N> {
             match key {
                 "U" | "first_update_id" | "firstUpdateId" => {
                     first_update_id = Some(map.next_value::<U64Value>()?.0);
+                }
+                "pu" | "previous_update_id" | "previousUpdateId" => {
+                    previous_update_id = Some(map.next_value::<U64Value>()?.0);
                 }
                 "u" | "last_update_id" | "lastUpdateId" | "final_update_id" | "finalUpdateId" => {
                     last_update_id = Some(map.next_value::<U64Value>()?.0);
@@ -193,6 +199,7 @@ impl<'de, const N: usize> Visitor<'de> for FastDepthVisitor<N> {
 
         Ok(FastDepthUpdate {
             first_update_id,
+            previous_update_id,
             last_update_id: last_update_id
                 .ok_or_else(|| A::Error::missing_field("u/last_update_id"))?,
             event_time_ms: event_time_ms.unwrap_or_default(),
@@ -202,7 +209,7 @@ impl<'de, const N: usize> Visitor<'de> for FastDepthVisitor<N> {
     }
 }
 
-struct Levels<const N: usize>(ArrayVec<PriceLevel, N>);
+pub struct Levels<const N: usize>(pub ArrayVec<PriceLevel, N>);
 
 impl<const N: usize> Default for Levels<N> {
     fn default() -> Self {
@@ -250,6 +257,45 @@ struct WirePriceLevel {
     quantity: Decimal,
 }
 
+/// REST depth snapshots are cold-path initialization data. Unlike hot websocket
+/// deltas, they may legitimately contain 500/1000 levels, so owned vectors are
+/// deliberate here and never appear in the per-frame hot update type.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DepthSnapshot {
+    pub last_update_id: u64,
+    pub event_time_ms: u64,
+    pub bids: Vec<PriceLevel>,
+    pub asks: Vec<PriceLevel>,
+}
+
+#[derive(Deserialize)]
+struct WireDepthSnapshot {
+    #[serde(rename = "lastUpdateId")]
+    last_update_id: u64,
+    #[serde(rename = "E", default)]
+    event_time_ms: u64,
+    bids: Vec<WirePriceLevel>,
+    asks: Vec<WirePriceLevel>,
+}
+
+pub fn decode_depth_snapshot_simd(input: &mut [u8]) -> Result<DepthSnapshot, simd_json::Error> {
+    let wire: WireDepthSnapshot = simd_json::serde::from_slice(input)?;
+    Ok(DepthSnapshot {
+        last_update_id: wire.last_update_id,
+        event_time_ms: wire.event_time_ms,
+        bids: wire
+            .bids
+            .into_iter()
+            .map(|level| PriceLevel::new(level.price, level.quantity))
+            .collect(),
+        asks: wire
+            .asks
+            .into_iter()
+            .map(|level| PriceLevel::new(level.price, level.quantity))
+            .collect(),
+    })
+}
+
 impl<'de> Deserialize<'de> for WirePriceLevel {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
@@ -284,7 +330,7 @@ impl<'de> Visitor<'de> for WirePriceLevelVisitor {
     }
 }
 
-struct DecimalValue(Decimal);
+pub struct DecimalValue(pub Decimal);
 
 impl<'de> Deserialize<'de> for DecimalValue {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
@@ -356,7 +402,7 @@ impl<'de> Visitor<'de> for DecimalVisitor {
     }
 }
 
-struct U64Value(u64);
+pub struct U64Value(pub u64);
 
 impl<'de> Deserialize<'de> for U64Value {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
