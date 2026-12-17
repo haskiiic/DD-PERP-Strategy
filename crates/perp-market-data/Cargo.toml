@@ -6,12 +6,22 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+arrayvec.workspace = true
 async-trait.workspace = true
 perp-core.workspace = true
+perp-transport.workspace = true
 rust_decimal.workspace = true
+ryu.workspace = true
 serde.workspace = true
+simd-json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
+criterion.workspace = true
 rust_decimal_macros.workspace = true
+serde_json.workspace = true
+
+[[bench]]
+name = "depth_decode"
+harness = false

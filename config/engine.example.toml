@@ -1,0 +1,34 @@
+# Rust perp-perp engine low-latency startup configuration example.
+# Copy to engine.toml and adjust core ids after inspecting lscpu/NUMA/NIC IRQ topology.
+
+market_data_channel_capacity = 4096
+ingress_frame_count = 128
+ingress_frame_len = 65536
+
+[execution]
+leg_timeout_ms = 75
+chase_slippage_bps = 25
+max_flatten_attempts = 3
+
+[margin_guard]
+warn_liquidation_buffer = "0.15"
+critical_liquidation_buffer = "0.08"
+adl_circuit_breaker_percentile = "0.90"
+
+[affinity]
+# Every latency-critical role should have a dedicated logical core.
+# Leave a field absent to disable pinning for that role.
+market_data_ingress_core = 2
+orderbook_builder_core = 3
+strategy_core = 4
+execution_core = 5
+risk_core = 6
+observability_core = 7
+
+[tcp]
+connect_timeout_ms = 2000
+tcp_nodelay = true
+recv_buffer_bytes = 4194304
+send_buffer_bytes = 1048576
+# Linux only; enable after IRQ affinity and core isolation are validated.
+# busy_poll_micros = 50

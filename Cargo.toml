@@ -6,6 +6,8 @@ members = [
     "crates/perp-strategy",
     "crates/perp-execution",
     "crates/perp-risk",
+    "crates/perp-transport",
+    "crates/perp-runtime",
     "crates/perp-engine",
 ]
 
@@ -16,13 +18,27 @@ repository = "https://github.com/haskiiic/DD-PERP-Strategy"
 
 [workspace.dependencies]
 async-trait = "0.1"
+arrayvec = "0.7"
+core_affinity = "0.8"
+criterion = "0.8"
+futures-util = "0.3"
+libc = "0.2"
 perp-core = { path = "crates/perp-core" }
 perp-market-data = { path = "crates/perp-market-data" }
 perp-execution = { path = "crates/perp-execution" }
 perp-risk = { path = "crates/perp-risk" }
+perp-transport = { path = "crates/perp-transport" }
+perp-runtime = { path = "crates/perp-runtime" }
 rust_decimal = { version = "1", features = ["serde"] }
 rust_decimal_macros = "1"
+ryu = "1"
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+simd-json = "0.19"
+socket2 = "0.6"
 thiserror = "2"
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time", "net", "io-util"] }
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake", "stream", "url"] }
+toml = "1"
 tracing = "0.1"
+url = "2"

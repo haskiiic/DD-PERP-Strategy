@@ -8,6 +8,7 @@ repository.workspace = true
 [dependencies]
 async-trait.workspace = true
 perp-core.workspace = true
+perp-transport.workspace = true
 rust_decimal.workspace = true
 serde.workspace = true
 thiserror.workspace = true

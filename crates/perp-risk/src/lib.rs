@@ -2,7 +2,7 @@ use perp_core::{PositionSnapshot, Quantity, Side, TimestampMs};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct MarginGuardConfig {
     pub warn_liquidation_buffer: Decimal,
     pub critical_liquidation_buffer: Decimal,
