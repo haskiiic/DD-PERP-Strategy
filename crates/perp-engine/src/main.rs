@@ -2,7 +2,7 @@ mod runner;
 
 use perp_adapters::binance::BinanceAdapterConfig;
 use perp_adapters::bybit::BybitAdapterConfig;
-use perp_core::{Instrument, Price, TimestampMs};
+use perp_core::{Instrument, InstrumentFilters, Price, TimestampMs};
 use perp_execution::AtomicExecutionConfig;
 use perp_market_data::{FrameArena, MarketDataEvent, OrderBookAssembler};
 use perp_risk::MarginGuardConfig;
@@ -71,6 +71,9 @@ pub struct EngineConfig {
     pub bybit: BybitAdapterConfig,
     pub binance_symbols: Vec<String>,
     pub bybit_symbols: Vec<String>,
+    /// Dry-run disaster-recovery/static smoke overrides keyed as `venue:symbol`.
+    /// Live mode ignores these and requires freshly fetched exchange metadata.
+    pub instrument_filters: HashMap<String, InstrumentFilters>,
     pub market_data_channel_capacity: usize,
     pub ingress_frame_count: usize,
     pub ingress_frame_len: usize,
@@ -88,6 +91,7 @@ impl Default for EngineConfig {
             bybit: BybitAdapterConfig::default(),
             binance_symbols: Vec::new(),
             bybit_symbols: Vec::new(),
+            instrument_filters: HashMap::new(),
             market_data_channel_capacity: 4096,
             ingress_frame_count: 128,
             ingress_frame_len: 64 * 1024,
@@ -296,5 +300,9 @@ mod tests {
         );
         assert_eq!(config.binance.execution_mode, ExecutionMode::DryRun);
         assert_eq!(config.bybit.execution_mode, ExecutionMode::DryRun);
+        let filters = config.instrument_filters["binance-usdm:BTCUSDT"];
+        assert_eq!(filters.tick_size, Decimal::new(1, 1));
+        assert_eq!(filters.step_size, Decimal::new(1, 3));
+        assert_eq!(filters.min_notional, Decimal::from(50u32));
     }
 }

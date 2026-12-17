@@ -1,6 +1,11 @@
+pub mod precision;
 pub mod transport_gateway;
 
 pub use perp_transport::Transport as ExecutionTransport;
+pub use precision::{
+    align_order_pair_quantities, common_quantity_step, normalize_order, quantize_down, quantize_up,
+    NormalizingExecutionGateway, PrecisionError,
+};
 pub use transport_gateway::{OrderCodec, TransportExecutionGateway};
 
 use async_trait::async_trait;
@@ -577,6 +582,7 @@ mod tests {
             time_in_force: TimeInForce::ImmediateOrCancel,
             quantity: dec!(1.0),
             limit_price: Some(dec!(100.0)),
+            reference_price: Some(dec!(100.0)),
             reduce_only: false,
             created_at_ms: 1,
         }

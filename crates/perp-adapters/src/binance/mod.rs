@@ -1,5 +1,6 @@
 pub mod execution;
 pub mod market;
+pub mod metadata;
 
 pub use execution::{
     binance_execution_gateway, calibrate_binance_clock, BinanceOrderCodec, BinanceRestTransport,
@@ -7,6 +8,7 @@ pub use execution::{
 pub use market::{
     BinanceBookSync, BinanceMarketDataConnector, BinanceSyncError, BinanceSyncOutcome,
 };
+pub use metadata::{fetch_binance_instrument_filters, parse_binance_exchange_info};
 
 use perp_transport::TcpTuning;
 use serde::{Deserialize, Serialize};

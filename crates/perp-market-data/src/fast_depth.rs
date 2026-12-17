@@ -69,7 +69,8 @@ pub fn parse_decimal_fast(value: &str) -> Result<Decimal, DecimalParseError> {
     if scale > 28 {
         return Err(DecimalParseError::ScaleTooLarge);
     }
-    Ok(Decimal::from_i128_with_scale(mantissa, scale))
+    Decimal::try_from_i128_with_scale(mantissa, scale)
+        .map_err(|_| DecimalParseError::MantissaTooLarge)
 }
 
 #[derive(Clone, Copy, Debug, thiserror::Error, PartialEq, Eq)]
@@ -561,6 +562,17 @@ mod tests {
             dec!(-0.00000001)
         );
         assert_eq!(parse_decimal_fast("1e3").unwrap(), dec!(1000));
+        assert_eq!(parse_decimal_fast("1E-3").unwrap(), dec!(0.001));
+        assert_eq!(
+            parse_decimal_fast("79228162514264337593543950335").unwrap(),
+            Decimal::MAX
+        );
+        assert_eq!(
+            parse_decimal_fast("79228162514264337593543950336"),
+            Err(DecimalParseError::MantissaTooLarge)
+        );
+        assert!(parse_decimal_fast("7.9228162514264337593543950336e28").is_err());
+        assert!(parse_decimal_fast("1e-29").is_err());
         assert!(parse_decimal_fast("").is_err());
         assert!(parse_decimal_fast("1.2.3").is_err());
     }

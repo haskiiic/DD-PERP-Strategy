@@ -2,14 +2,15 @@ use async_trait::async_trait;
 use perp_adapters::binance::{BinanceMarketDataConnector, BINANCE_VENUE};
 use perp_adapters::bybit::{BybitMarketDataConnector, BYBIT_VENUE};
 use perp_adapters::{
-    build_execution_clients, unix_time_ms, AdapterError, ExecutionClients, ExecutionMode,
-    LatencyRecorder,
+    build_execution_clients, build_instrument_catalog, unix_time_ms, AdapterError,
+    ExecutionClients, ExecutionMode, LatencyRecorder,
 };
 use perp_core::{
     ExecutionReport, Instrument, OrderRequest, OrderStatus, OrderType, Side, TimeInForce,
 };
 use perp_execution::{
-    AtomicSpreadExecutor, ExecutionError, ExecutionGateway, PairExecutionOutcome, SpreadOrderState,
+    align_order_pair_quantities, AtomicSpreadExecutor, ExecutionError, ExecutionGateway,
+    PairExecutionOutcome, SpreadOrderState,
 };
 use perp_market_data::{MarketDataConnector, MarketDataError, MarketDataEvent};
 use perp_runtime::RuntimeError;
@@ -64,8 +65,18 @@ pub async fn run_end_to_end(config: EngineConfig) -> Result<(), EngineRunError> 
     let bybit_symbols = config.bybit_symbols.clone();
     let strategy = config.strategy;
     let execution_config = config.execution;
+    let instrument_filter_overrides = config.instrument_filters.clone();
 
-    let execution_clients = build_execution_clients(&binance_config, &bybit_config).await?;
+    let instrument_catalog = build_instrument_catalog(
+        &binance_config,
+        &bybit_config,
+        &binance_symbols,
+        &bybit_symbols,
+        &instrument_filter_overrides,
+    )
+    .await?;
+    let execution_clients =
+        build_execution_clients(&binance_config, &bybit_config, &instrument_catalog).await?;
     let (mut engine, mut market_data_rx) = Engine::new(config);
 
     let mut binance_connector = None;
@@ -93,8 +104,9 @@ pub async fn run_end_to_end(config: EngineConfig) -> Result<(), EngineRunError> 
     }
 
     println!(
-        "BOOT symbols={:?} binance={:?} bybit={:?} target_notional={} threshold={} scenario={:?}",
+        "BOOT symbols={:?} filters={} binance={:?} bybit={:?} target_notional={} threshold={} scenario={:?}",
         common_symbols(&binance_symbols, &bybit_symbols),
+        instrument_catalog.len(),
         binance_mode,
         bybit_mode,
         strategy.target_notional,
@@ -450,7 +462,15 @@ fn log_quote_and_maybe_execute(
     *signal_sequence += 1;
     let sequence = *signal_sequence;
     evaluation.signal.signal_id = format!("s{sequence:06}");
-    let (long_order, short_order) = orders_for_signal(&evaluation.signal, sequence, now);
+    let (mut long_order, mut short_order) = orders_for_signal(&evaluation.signal, sequence, now);
+    if let Err(err) = align_order_pair_quantities(
+        &mut long_order,
+        &mut short_order,
+        &clients.instrument_catalog,
+    ) {
+        tracing::warn!(error = %err, "precision alignment rejected signal");
+        return;
+    }
     if long_order.quantity <= Decimal::ZERO || short_order.quantity <= Decimal::ZERO {
         tracing::warn!(
             target_notional = %evaluation.signal.target_notional,
@@ -469,7 +489,7 @@ fn log_quote_and_maybe_execute(
         ),
         strategy,
         execution_config.leg_timeout_ms,
-        Some(evaluation.signal.buy_vwap),
+        long_order.limit_price.or(long_order.reference_price),
     ) else {
         tracing::warn!(venue = %long_order.instrument.venue, "no execution gateway for long leg");
         return;
@@ -484,7 +504,7 @@ fn log_quote_and_maybe_execute(
         ),
         strategy,
         execution_config.leg_timeout_ms,
-        Some(evaluation.signal.sell_vwap),
+        short_order.limit_price.or(short_order.reference_price),
     ) else {
         tracing::warn!(venue = %short_order.instrument.venue, "no execution gateway for short leg");
         return;
@@ -497,9 +517,15 @@ fn log_quote_and_maybe_execute(
         symbol,
         long_order.quantity,
         long_order.instrument.venue,
-        fmt_price(evaluation.signal.buy_vwap),
+        long_order
+            .limit_price
+            .map(fmt_price)
+            .unwrap_or_else(|| "market".into()),
         short_order.instrument.venue,
-        fmt_price(evaluation.signal.sell_vwap),
+        short_order
+            .limit_price
+            .map(fmt_price)
+            .unwrap_or_else(|| "market".into()),
         fmt_price(edge_bps),
     );
     last_execution_ms.insert(symbol.to_owned(), now);
@@ -552,7 +578,7 @@ fn orders_for_signal(
 ) -> (OrderRequest, OrderRequest) {
     let reference_price = (signal.buy_vwap + signal.sell_vwap) / Decimal::from(2u32);
     let quantity = if reference_price > Decimal::ZERO {
-        (signal.target_notional / reference_price).round_dp(6)
+        signal.target_notional / reference_price
     } else {
         Decimal::ZERO
     };
@@ -564,6 +590,7 @@ fn orders_for_signal(
         time_in_force: TimeInForce::ImmediateOrCancel,
         quantity,
         limit_price: Some(signal.buy_limit_price),
+        reference_price: Some(signal.buy_vwap),
         reduce_only: false,
         created_at_ms: now_ms,
     };
@@ -575,6 +602,7 @@ fn orders_for_signal(
         time_in_force: TimeInForce::ImmediateOrCancel,
         quantity,
         limit_price: Some(signal.sell_limit_price),
+        reference_price: Some(signal.sell_vwap),
         reduce_only: false,
         created_at_ms: now_ms,
     };
@@ -776,7 +804,7 @@ mod tests {
         let (long, short) = orders_for_signal(&signal, 7, 2);
         assert_eq!(long.client_order_id, "d000007l1");
         assert_eq!(short.client_order_id, "d000007l2");
-        assert_eq!(long.quantity, dec!(0.985222));
+        assert_eq!(long.quantity, dec!(0.9852216748768472906403940887));
         assert_eq!(long.limit_price, Some(dec!(101.2)));
         assert_eq!(short.limit_price, Some(dec!(101.8)));
     }
@@ -801,6 +829,7 @@ mod tests {
                 time_in_force: TimeInForce::ImmediateOrCancel,
                 quantity: dec!(1.0),
                 limit_price: Some(dec!(100.0)),
+                reference_price: Some(dec!(100.0)),
                 reduce_only: false,
                 created_at_ms: 1,
             })
@@ -930,6 +959,7 @@ mod tests {
             time_in_force: TimeInForce::ImmediateOrCancel,
             quantity: dec!(1.0),
             limit_price: Some(dec!(100.0)),
+            reference_price: Some(dec!(100.0)),
             reduce_only: false,
             created_at_ms: 1,
         };
@@ -957,6 +987,7 @@ mod tests {
             time_in_force: TimeInForce::ImmediateOrCancel,
             quantity: dec!(0.5),
             limit_price: None,
+            reference_price: None,
             reduce_only: true,
             created_at_ms: 1,
         }

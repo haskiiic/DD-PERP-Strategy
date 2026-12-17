@@ -179,6 +179,7 @@ mod tests {
             time_in_force: TimeInForce::ImmediateOrCancel,
             quantity: dec!(1.0),
             limit_price: Some(dec!(100.0)),
+            reference_price: Some(dec!(100.0)),
             reduce_only: false,
             created_at_ms: 1,
         };
