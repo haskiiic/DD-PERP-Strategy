@@ -1,0 +1,15 @@
+[package]
+name = "perp-engine"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+perp-core.workspace = true
+perp-market-data.workspace = true
+perp-execution.workspace = true
+perp-risk.workspace = true
+rust_decimal.workspace = true
+tokio.workspace = true
+tracing.workspace = true

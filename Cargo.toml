@@ -1,0 +1,28 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/perp-core",
+    "crates/perp-market-data",
+    "crates/perp-strategy",
+    "crates/perp-execution",
+    "crates/perp-risk",
+    "crates/perp-engine",
+]
+
+[workspace.package]
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/haskiiic/DD-PERP-Strategy"
+
+[workspace.dependencies]
+async-trait = "0.1"
+perp-core = { path = "crates/perp-core" }
+perp-market-data = { path = "crates/perp-market-data" }
+perp-execution = { path = "crates/perp-execution" }
+perp-risk = { path = "crates/perp-risk" }
+rust_decimal = { version = "1", features = ["serde"] }
+rust_decimal_macros = "1"
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
+tracing = "0.1"
