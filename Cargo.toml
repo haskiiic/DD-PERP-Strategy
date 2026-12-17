@@ -33,6 +33,7 @@ perp-execution = { path = "crates/perp-execution" }
 perp-risk = { path = "crates/perp-risk" }
 perp-transport = { path = "crates/perp-transport" }
 perp-runtime = { path = "crates/perp-runtime" }
+perp-strategy = { path = "crates/perp-strategy" }
 rust_decimal = { version = "1", features = ["serde"] }
 rust_decimal_macros = "1"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots", "json"] }
@@ -45,7 +46,7 @@ sha2 = "0.10"
 simd-json = "0.19"
 socket2 = "0.6"
 thiserror = "2"
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time", "net", "io-util"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time", "net", "io-util", "signal"] }
 tokio-rustls = "0.26"
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake", "stream", "url"] }
 toml = "1"

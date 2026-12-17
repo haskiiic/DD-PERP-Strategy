@@ -218,7 +218,7 @@ impl ExecutionGateway for DryRunExecutionGateway {
         };
         let elapsed = started.elapsed();
         self.latency_recorder.record(elapsed);
-        tracing::info!(
+        tracing::debug!(
             venue = %self.venue,
             symbol = %symbol,
             side = ?side,
@@ -230,7 +230,7 @@ impl ExecutionGateway for DryRunExecutionGateway {
             "dry-run simulated order fill"
         );
         if let Some(distribution) = self.latency_recorder.distribution() {
-            tracing::info!(
+            tracing::debug!(
                 venue = %self.venue,
                 count = distribution.count,
                 min_us = distribution.min_micros,

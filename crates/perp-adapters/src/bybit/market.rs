@@ -447,23 +447,12 @@ async fn run_bybit_public_once(
                     .await;
             }
             (BybitSyncOutcome::DeltaApplied, BybitOrderBookMessage::Delta(data)) => {
-                if !data.bids.is_empty() {
+                if !data.bids.is_empty() || !data.asks.is_empty() {
                     let _ = tx
                         .send(MarketDataEvent::L2Delta {
                             instrument: instrument.clone(),
-                            side: Side::Sell,
-                            levels: data.bids.iter().copied().collect(),
-                            sequence: Some(data.update_id),
-                            timestamp_ms: data.matching_engine_time_ms,
-                        })
-                        .await;
-                }
-                if !data.asks.is_empty() {
-                    let _ = tx
-                        .send(MarketDataEvent::L2Delta {
-                            instrument: instrument.clone(),
-                            side: Side::Buy,
-                            levels: data.asks.iter().copied().collect(),
+                            bids: data.bids.iter().copied().collect(),
+                            asks: data.asks.iter().copied().collect(),
                             sequence: Some(data.update_id),
                             timestamp_ms: data.matching_engine_time_ms,
                         })

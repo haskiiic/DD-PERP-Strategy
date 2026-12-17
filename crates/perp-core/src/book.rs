@@ -133,6 +133,7 @@ impl LocalOrderBook {
         let mut filled_quantity = Decimal::ZERO;
         let mut filled_notional = Decimal::ZERO;
         let mut levels_consumed = 0usize;
+        let mut worst_price = None;
 
         for (price, available_quantity) in levels {
             if remaining_notional <= Decimal::ZERO {
@@ -150,6 +151,7 @@ impl LocalOrderBook {
             filled_notional += take_notional;
             remaining_notional -= take_notional;
             levels_consumed += 1;
+            worst_price = Some(*price);
         }
 
         if filled_quantity <= Decimal::ZERO {
@@ -162,6 +164,7 @@ impl LocalOrderBook {
             filled_notional,
             filled_quantity,
             vwap: filled_notional / filled_quantity,
+            worst_price: worst_price.expect("positive filled quantity implies a consumed level"),
             levels_consumed,
             complete: remaining_notional <= Decimal::ZERO,
         })
@@ -175,6 +178,11 @@ pub struct VwapResult {
     pub filled_notional: Notional,
     pub filled_quantity: Quantity,
     pub vwap: Price,
+    /// Marginal price of the deepest visible level required to cover the target.
+    /// IOC limit orders must use this side-aware protection price rather than
+    /// the average VWAP, because a single order limited at VWAP cannot consume
+    /// worse-than-average tail depth.
+    pub worst_price: Price,
     pub levels_consumed: usize,
     pub complete: bool,
 }
@@ -216,6 +224,7 @@ mod tests {
         let result = book.vwap_for_taker(Side::Buy, dec!(302.0)).unwrap();
         assert_eq!(result.filled_quantity, dec!(3.0));
         assert_eq!(result.vwap, dec!(100.66666666666666666666666667));
+        assert_eq!(result.worst_price, dec!(101.0));
         assert_eq!(result.levels_consumed, 2);
         assert!(result.complete);
     }
@@ -237,6 +246,7 @@ mod tests {
         let result = book.vwap_for_taker(Side::Sell, dec!(295.0)).unwrap();
         assert_eq!(result.filled_quantity, dec!(3.0));
         assert_eq!(result.vwap, dec!(98.33333333333333333333333333));
+        assert_eq!(result.worst_price, dec!(98.0));
         assert_eq!(result.levels_consumed, 2);
         assert!(result.complete);
     }

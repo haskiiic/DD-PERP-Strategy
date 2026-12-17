@@ -74,6 +74,11 @@ impl SpreadSignalEngine {
             target_notional: self.config.target_notional,
             buy_vwap: buy.vwap,
             sell_vwap: sell.vwap,
+            // Initial IOCs use the marginal visible price exactly: it is a real
+            // book price and therefore already tick-aligned. Extra aggressive
+            // price improvement is left to the bounded chase order.
+            buy_limit_price: buy.worst_price,
+            sell_limit_price: sell.worst_price,
             gross_spread,
             taker_fee_cost,
             slippage_buffer: self.config.slippage_buffer,
@@ -158,6 +163,8 @@ mod tests {
         assert_eq!(signal.gross_spread, dec!(1.0));
         assert_eq!(signal.taker_fee_cost, dec!(0.1005));
         assert_eq!(signal.net_spread, dec!(0.8495));
+        assert_eq!(signal.buy_limit_price, dec!(100.0));
+        assert_eq!(signal.sell_limit_price, dec!(101.0));
     }
 
     #[test]
