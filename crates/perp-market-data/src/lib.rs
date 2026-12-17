@@ -26,8 +26,8 @@ pub enum MarketDataEvent {
     },
     L2Delta {
         instrument: Instrument,
-        side: Side,
-        levels: Vec<PriceLevel>,
+        bids: Vec<PriceLevel>,
+        asks: Vec<PriceLevel>,
         sequence: Option<u64>,
         timestamp_ms: TimestampMs,
     },
@@ -106,8 +106,8 @@ impl OrderBookAssembler {
             }
             MarketDataEvent::L2Delta {
                 instrument,
-                side,
-                levels,
+                bids,
+                asks,
                 sequence,
                 timestamp_ms,
             } => {
@@ -135,8 +135,11 @@ impl OrderBookAssembler {
                     }
                 }
 
-                for level in levels {
-                    book.apply_delta(*side, *level, *sequence, Some(*timestamp_ms));
+                for level in bids {
+                    book.apply_delta(Side::Sell, *level, *sequence, Some(*timestamp_ms));
+                }
+                for level in asks {
+                    book.apply_delta(Side::Buy, *level, *sequence, Some(*timestamp_ms));
                 }
                 Ok(self.book(instrument))
             }
@@ -204,8 +207,8 @@ mod tests {
         let err = assembler
             .apply(&MarketDataEvent::L2Delta {
                 instrument,
-                side: Side::Buy,
-                levels: vec![PriceLevel::new(dec!(100.0), dec!(1.0))],
+                bids: vec![],
+                asks: vec![PriceLevel::new(dec!(100.0), dec!(1.0))],
                 sequence: Some(1),
                 timestamp_ms: 1,
             })
@@ -229,8 +232,8 @@ mod tests {
         assembler
             .apply(&MarketDataEvent::L2Delta {
                 instrument: instrument.clone(),
-                side: Side::Sell,
-                levels: vec![PriceLevel::new(dec!(99.0), dec!(2.0))],
+                bids: vec![PriceLevel::new(dec!(99.0), dec!(2.0))],
+                asks: vec![],
                 sequence: Some(12),
                 timestamp_ms: 2,
             })
@@ -238,8 +241,8 @@ mod tests {
         assembler
             .apply(&MarketDataEvent::L2Delta {
                 instrument: instrument.clone(),
-                side: Side::Buy,
-                levels: vec![PriceLevel::new(dec!(101.0), dec!(2.0))],
+                bids: vec![],
+                asks: vec![PriceLevel::new(dec!(101.0), dec!(2.0))],
                 sequence: Some(12),
                 timestamp_ms: 2,
             })
@@ -248,8 +251,8 @@ mod tests {
         let err = assembler
             .apply(&MarketDataEvent::L2Delta {
                 instrument,
-                side: Side::Buy,
-                levels: vec![PriceLevel::new(dec!(101.0), dec!(2.0))],
+                bids: vec![],
+                asks: vec![PriceLevel::new(dec!(101.0), dec!(2.0))],
                 sequence: Some(11),
                 timestamp_ms: 3,
             })

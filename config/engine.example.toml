@@ -18,6 +18,9 @@ execution_mode = "dry_run"
 recv_window_ms = 5000
 reconnect_delay_ms = 250
 heartbeat_timeout_ms = 1000
+# Keep false in production: strict REST snapshot + incremental pu/u synchronization
+# preserves full visible depth. Partial top-N websocket snapshots are smoke/recovery-only.
+use_partial_book_snapshots = false
 
 [bybit]
 # Public market data works without credentials. Set BYBIT_API_KEY/BYBIT_API_SECRET
@@ -28,6 +31,24 @@ orderbook_depth = 50
 recv_window_ms = 5000
 reconnect_delay_ms = 250
 heartbeat_timeout_ms = 1000
+
+
+[strategy]
+# Target executable taker notional per leg. Fees are venue-specific taker rates;
+# slippage_buffer and min_net_spread are expressed in quote-price units.
+target_notional = "100"
+binance_taker_fee_rate = "0.0005"
+bybit_taker_fee_rate = "0.00055"
+slippage_buffer = "0.02"
+min_net_spread = "0"
+quote_log_interval_ms = 1000
+market_data_max_age_ms = 5000
+orderbook_max_age_ms = 500
+execution_cooldown_ms = 5000
+max_concurrent_pairs = 1
+# 0 means unlimited production executions.
+max_executions = 0
+dry_run_scenario = "fill_all"
 
 [execution]
 leg_timeout_ms = 75

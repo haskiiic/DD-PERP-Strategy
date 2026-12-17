@@ -1,5 +1,5 @@
 use async_trait::async_trait;
-use perp_core::{Instrument, LocalOrderBook, Side};
+use perp_core::{Instrument, LocalOrderBook};
 use perp_market_data::{
     decode_depth_snapshot_simd, decode_depth_update_simd, DepthSnapshot, FastDepthUpdate,
     FrameArena, MarketDataConnector, MarketDataError, MarketDataEvent,
@@ -208,30 +208,51 @@ async fn run_binance_depth_once(
     instrument: &Instrument,
     tx: &tokio::sync::mpsc::Sender<MarketDataEvent>,
 ) -> Result<(), AdapterError> {
+    if config.use_partial_book_snapshots && ![5, 10, 20].contains(&config.partial_book_depth) {
+        return Err(AdapterError::InvalidConfig(format!(
+            "Binance partial book depth must be 5, 10 or 20, got {}",
+            config.partial_book_depth
+        )));
+    }
+    let stream = if config.use_partial_book_snapshots {
+        format!(
+            "{}@depth{}@{}",
+            instrument.symbol.to_ascii_lowercase(),
+            config.partial_book_depth,
+            config.depth_update_speed
+        )
+    } else {
+        format!(
+            "{}@depth@{}",
+            instrument.symbol.to_ascii_lowercase(),
+            config.depth_update_speed
+        )
+    };
     let endpoint = format!(
-        "{}/{}@depth@{}",
-        config.public_ws_endpoint.trim_end_matches('/'),
-        instrument.symbol.to_ascii_lowercase(),
-        config.depth_update_speed
+        "{}/{stream}",
+        config.public_ws_endpoint.trim_end_matches('/')
     );
     let mut transport = WssTransport::new(endpoint, config.tcp);
     transport.connect().await?;
 
     // The websocket stays connected while REST is fetched; kernels buffer the
     // initial stream frames so the first read after snapshot installation is
-    // still ordered before all later deltas.
-    let snapshot = fetch_binance_snapshot(http, config, &instrument.symbol).await?;
+    // still ordered before all later deltas. Partial-book smoke mode skips this
+    // REST dependency because every websocket frame is already a full snapshot.
     let mut sync = BinanceBookSync::<DEPTH_LEVELS>::default();
-    sync.install_snapshot(&snapshot);
-    let _ = tx
-        .send(MarketDataEvent::L2Snapshot {
-            instrument: instrument.clone(),
-            bids: snapshot.bids.to_vec(),
-            asks: snapshot.asks.to_vec(),
-            sequence: Some(snapshot.last_update_id),
-            timestamp_ms: snapshot.event_time_ms,
-        })
-        .await;
+    if !config.use_partial_book_snapshots {
+        let snapshot = fetch_binance_snapshot(http, config, &instrument.symbol).await?;
+        sync.install_snapshot(&snapshot);
+        let _ = tx
+            .send(MarketDataEvent::L2Snapshot {
+                instrument: instrument.clone(),
+                bids: snapshot.bids.to_vec(),
+                asks: snapshot.asks.to_vec(),
+                sequence: Some(snapshot.last_update_id),
+                timestamp_ms: snapshot.event_time_ms,
+            })
+            .await;
+    }
 
     let mut arena = FrameArena::new(64, 64 * 1024);
     let mut ping_nonce = 0u64;
@@ -288,6 +309,24 @@ async fn run_binance_depth_once(
 
         let update = decode_depth_update_simd::<DEPTH_LEVELS>(&mut slot[..read])
             .map_err(|err| AdapterError::Json(err.to_string()))?;
+
+        if config.use_partial_book_snapshots {
+            // The post-migration partial-depth stream uses the depthUpdate
+            // envelope but repeats the complete top-N price ladder in every
+            // frame (observable because unchanged quantities are republished).
+            // Treating each frame as a full snapshot is therefore correct for
+            // smoke/recovery mode and avoids the geo-sensitive REST bootstrap.
+            let _ = tx
+                .send(MarketDataEvent::L2Snapshot {
+                    instrument: instrument.clone(),
+                    bids: update.bids.iter().copied().collect(),
+                    asks: update.asks.iter().copied().collect(),
+                    sequence: Some(update.last_update_id),
+                    timestamp_ms: update.event_time_ms,
+                })
+                .await;
+            continue;
+        }
         match sync.apply_update(&update) {
             Ok(BinanceSyncOutcome::StaleDropped) => continue,
             Ok(_) => {}
@@ -295,23 +334,12 @@ async fn run_binance_depth_once(
         }
 
         let timestamp_ms = update.event_time_ms;
-        if !update.bids.is_empty() {
+        if !update.bids.is_empty() || !update.asks.is_empty() {
             let _ = tx
                 .send(MarketDataEvent::L2Delta {
                     instrument: instrument.clone(),
-                    side: Side::Sell,
-                    levels: update.bids.iter().copied().collect(),
-                    sequence: Some(update.last_update_id),
-                    timestamp_ms,
-                })
-                .await;
-        }
-        if !update.asks.is_empty() {
-            let _ = tx
-                .send(MarketDataEvent::L2Delta {
-                    instrument: instrument.clone(),
-                    side: Side::Buy,
-                    levels: update.asks.iter().copied().collect(),
+                    bids: update.bids.iter().copied().collect(),
+                    asks: update.asks.iter().copied().collect(),
                     sequence: Some(update.last_update_id),
                     timestamp_ms,
                 })
@@ -510,6 +538,31 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "requires external Binance mainnet websocket access"]
+    async fn binance_partial_book_mode_receives_mainnet_snapshots_without_rest() {
+        let connector = BinanceMarketDataConnector::new(BinanceAdapterConfig {
+            use_partial_book_snapshots: true,
+            ..BinanceAdapterConfig::default()
+        });
+        let mut rx = connector
+            .subscribe_l2(vec![Instrument::new(BINANCE_VENUE, "BTCUSDT")])
+            .await
+            .unwrap();
+        let event = timeout(Duration::from_secs(3), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        match event {
+            MarketDataEvent::L2Snapshot { bids, asks, .. } => {
+                assert!(!bids.is_empty());
+                assert!(!asks.is_empty());
+            }
+            other => panic!("expected partial-book snapshot, got {other:?}"),
+        }
+        connector.close().await.unwrap();
+    }
+
+    #[tokio::test]
     #[ignore = "requires external Binance testnet network access"]
     async fn binance_connector_receives_testnet_snapshot_and_depth_delta() {
         let connector = BinanceMarketDataConnector::new(BinanceAdapterConfig {
@@ -567,6 +620,21 @@ mod tests {
             .unwrap();
         assert!(matches!(event, MarketDataEvent::MarkPrice { .. }));
         task.abort();
+    }
+
+    #[tokio::test]
+    async fn invalid_binance_partial_book_depth_is_rejected_before_connecting() {
+        let config = BinanceAdapterConfig {
+            use_partial_book_snapshots: true,
+            partial_book_depth: 50,
+            ..BinanceAdapterConfig::default()
+        };
+        let instrument = Instrument::new(BINANCE_VENUE, "BTCUSDT");
+        let (tx, _rx) = tokio::sync::mpsc::channel(1);
+        let err = run_binance_depth_once(&config, &reqwest::Client::new(), &instrument, &tx)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, AdapterError::InvalidConfig(_)));
     }
 
     #[tokio::test]

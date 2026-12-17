@@ -25,6 +25,11 @@ pub struct BinanceAdapterConfig {
     pub market_ws_endpoint: String,
     pub depth_update_speed: String,
     pub snapshot_limit: u16,
+    /// Smoke/recovery-only mode: subscribe the partial-book stream, where every
+    /// websocket frame is a complete top-N snapshot. Production default remains
+    /// the REST-synchronized incremental depth stream required for full depth.
+    pub use_partial_book_snapshots: bool,
+    pub partial_book_depth: u16,
     pub recv_window_ms: u64,
     pub reconnect_delay_ms: u64,
     pub heartbeat_timeout_ms: u64,
@@ -40,6 +45,8 @@ impl Default for BinanceAdapterConfig {
             market_ws_endpoint: "wss://fstream.binance.com/market/ws".into(),
             depth_update_speed: "100ms".into(),
             snapshot_limit: 1000,
+            use_partial_book_snapshots: false,
+            partial_book_depth: 20,
             recv_window_ms: 5_000,
             reconnect_delay_ms: 250,
             heartbeat_timeout_ms: 1_000,

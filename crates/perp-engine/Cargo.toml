@@ -6,12 +6,14 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+async-trait.workspace = true
 perp-adapters.workspace = true
 perp-core.workspace = true
 perp-market-data.workspace = true
 perp-execution.workspace = true
 perp-risk.workspace = true
 perp-runtime.workspace = true
+perp-strategy.workspace = true
 perp-transport.workspace = true
 rust_decimal.workspace = true
 serde.workspace = true
@@ -20,3 +22,6 @@ tokio.workspace = true
 toml.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+
+[dev-dependencies]
+rust_decimal_macros.workspace = true

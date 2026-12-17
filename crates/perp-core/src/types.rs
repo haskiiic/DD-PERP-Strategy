@@ -149,6 +149,9 @@ pub struct Signal {
     pub target_notional: Notional,
     pub buy_vwap: Price,
     pub sell_vwap: Price,
+    /// Side-aware IOC protection prices derived from marginal visible depth.
+    pub buy_limit_price: Price,
+    pub sell_limit_price: Price,
     pub gross_spread: Price,
     pub taker_fee_cost: Price,
     pub slippage_buffer: Price,

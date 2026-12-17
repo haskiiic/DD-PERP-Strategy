@@ -1,0 +1,63 @@
+# Public-mainnet dry-run smoke configuration. It deliberately uses a very
+# permissive negative threshold and a bounded execution count so the terminal
+# demonstrates the full atomic-recovery path without sending real orders.
+market_data_channel_capacity = 4096
+ingress_frame_count = 128
+ingress_frame_len = 65536
+binance_symbols = ["BTCUSDT"]
+bybit_symbols = ["BTCUSDT"]
+
+[binance]
+public_ws_endpoint = "wss://fstream.binance.com/public/ws"
+market_ws_endpoint = "wss://fstream.binance.com/market/ws"
+execution_mode = "dry_run"
+recv_window_ms = 5000
+reconnect_delay_ms = 250
+heartbeat_timeout_ms = 1000
+# Smoke-only fallback for networks where Binance production REST is geo-blocked:
+# every frame is a complete mainnet top-20 book snapshot. Production configs
+# should omit this and use strict REST snapshot + incremental depth sync.
+use_partial_book_snapshots = true
+partial_book_depth = 20
+
+[bybit]
+execution_mode = "dry_run"
+category = "linear"
+orderbook_depth = 50
+recv_window_ms = 5000
+reconnect_delay_ms = 250
+heartbeat_timeout_ms = 1000
+
+[strategy]
+target_notional = "20"
+binance_taker_fee_rate = "0.0005"
+bybit_taker_fee_rate = "0.00055"
+slippage_buffer = "0.02"
+# Smoke-only permissive threshold: every complete VWAP comparison is treated
+# as actionable once, proving the dry-run state machine without real orders.
+min_net_spread = "-1000"
+quote_log_interval_ms = 500
+market_data_max_age_ms = 5000
+orderbook_max_age_ms = 500
+execution_cooldown_ms = 1000
+max_concurrent_pairs = 1
+max_executions = 1
+# Simulates: leg1 IOC partially fills -> chase times out -> excess leg is
+# flattened reduce-only. Set fill_all for ordinary full-fill dry-run behavior.
+dry_run_scenario = "partial_long_leg_and_timeout"
+
+[execution]
+leg_timeout_ms = 75
+chase_slippage_bps = 25
+max_flatten_attempts = 3
+
+[margin_guard]
+warn_liquidation_buffer = "0.15"
+critical_liquidation_buffer = "0.08"
+adl_circuit_breaker_percentile = "0.90"
+
+[tcp]
+connect_timeout_ms = 2000
+tcp_nodelay = true
+recv_buffer_bytes = 4194304
+send_buffer_bytes = 1048576

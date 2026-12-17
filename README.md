@@ -34,7 +34,13 @@ DD Strategy Bot 是一个免费开源的多平台永续合约策略系统，支�
 cargo test --workspace
 cargo bench -p perp-market-data --bench depth_decode --no-run
 PERP_ENGINE_CONFIG=config/engine.example.toml cargo run -p perp-engine
+
+# 公网主网 dry-run smoke：订阅真实 Binance/Bybit 行情，输出 VWAP 价差、
+# 一次确定性 partial-fill -> chase-timeout -> reduce-only flatten 模拟，然后用 SIGINT 优雅退出。
+./scripts/smoke-e2e.sh 12s
 ```
+
+`engine.smoke.example.toml` 使用 Binance mainnet partial top-20 websocket snapshot fallback（仍不走 REST、不发真实订单），因为部分机房/地区会被 `fapi.binance.com` REST 返回 451；生产全量深度仍默认使用严格 REST snapshot + incremental `pu/u` 同步。终端 smoke 应出现 `QUOTE`、`SIGNAL`、`FILL`、`EXEC`、`SUMMARY`、`DECISION_LATENCY`、`PAIR_LATENCY` 与 `ORDER_LATENCY` 行；`dir=S:BIN/B:BYB` 表示做空 Binance、做多 Bybit，反向则相反。当前 runner 面向 dry-run 串联验证；开启 live 前仍需接入两所 instrument filters（tickSize/stepSize/minQty）并统一量化订单价格与数量。
 
 ## 🚀 快速开始
 
