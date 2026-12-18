@@ -36,7 +36,7 @@ impl Instrument {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Side {
     Buy,
     Sell,
@@ -118,6 +118,7 @@ pub struct Fill {
     pub quantity: Quantity,
     pub price: Price,
     pub fee: Notional,
+    pub fee_asset: Option<String>,
     pub liquidity: Option<String>,
     pub transact_time_ms: TimestampMs,
 }

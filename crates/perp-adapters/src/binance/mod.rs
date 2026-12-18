@@ -1,7 +1,9 @@
+pub mod account;
 pub mod execution;
 pub mod market;
 pub mod metadata;
 
+pub use account::BinanceAccountClient;
 pub use execution::{
     binance_execution_gateway, calibrate_binance_clock, BinanceOrderCodec, BinanceRestTransport,
 };

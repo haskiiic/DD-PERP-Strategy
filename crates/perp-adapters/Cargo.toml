@@ -12,6 +12,7 @@ hex.workspace = true
 hmac.workspace = true
 perp-core.workspace = true
 perp-execution.workspace = true
+perp-ledger.workspace = true
 perp-market-data.workspace = true
 perp-transport.workspace = true
 reqwest.workspace = true

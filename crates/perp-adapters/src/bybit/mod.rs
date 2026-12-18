@@ -1,9 +1,12 @@
+pub mod account;
 pub mod execution;
 pub mod market;
 pub mod metadata;
 
+pub use account::BybitAccountClient;
 pub use execution::{
-    bybit_execution_gateway, calibrate_bybit_clock, BybitOrderCodec, BybitRestTransport,
+    bybit_execution_gateway, calibrate_bybit_clock, sign_bybit_payload, BybitOrderCodec,
+    BybitRestTransport,
 };
 pub use market::{
     decode_bybit_orderbook_simd, BybitBookSync, BybitMarketDataConnector, BybitOrderBookMessage,

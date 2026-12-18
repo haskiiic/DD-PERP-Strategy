@@ -4,6 +4,7 @@ use perp_adapters::binance::BinanceAdapterConfig;
 use perp_adapters::bybit::BybitAdapterConfig;
 use perp_core::{Instrument, InstrumentFilters, Price, TimestampMs};
 use perp_execution::AtomicExecutionConfig;
+use perp_ledger::LedgerConfig;
 use perp_market_data::{FrameArena, MarketDataEvent, OrderBookAssembler};
 use perp_risk::MarginGuardConfig;
 use perp_runtime::RuntimeAffinityConfig;
@@ -64,6 +65,7 @@ impl Default for StrategyConfig {
 pub struct EngineConfig {
     pub execution: AtomicExecutionConfig,
     pub strategy: StrategyConfig,
+    pub ledger: LedgerConfig,
     pub margin_guard: MarginGuardConfig,
     pub affinity: RuntimeAffinityConfig,
     pub tcp: TcpTuning,
@@ -84,6 +86,7 @@ impl Default for EngineConfig {
         Self {
             execution: AtomicExecutionConfig::default(),
             strategy: StrategyConfig::default(),
+            ledger: LedgerConfig::default(),
             margin_guard: MarginGuardConfig::default(),
             affinity: RuntimeAffinityConfig::default(),
             tcp: TcpTuning::default(),

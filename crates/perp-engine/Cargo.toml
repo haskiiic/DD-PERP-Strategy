@@ -10,6 +10,7 @@ async-trait.workspace = true
 perp-adapters.workspace = true
 perp-core.workspace = true
 perp-market-data.workspace = true
+perp-ledger.workspace = true
 perp-execution.workspace = true
 perp-risk.workspace = true
 perp-runtime.workspace = true

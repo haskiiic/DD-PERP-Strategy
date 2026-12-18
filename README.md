@@ -90,7 +90,38 @@ category = "linear"
 4. 切 `"live"` 后先以最小可交易名义金额运行，并人工确认首笔双腿回报、持仓方向与 reduce-only flatten 行为。
 5. 部署地域、VPC/direct-connect、内核/IRQ/绑核与 TCP 调优按 [docs/latency-optimization-guide.md](docs/latency-optimization-guide.md) 执行。
 
-当前仍需在投入大资金前完成的运营防线：真实持仓/保证金 reconciliation、强平缓冲联动减仓、账户级 kill-switch 与报警通道。Ctrl+C 会清理本地状态并等待执行任务退出，但不会替你对已存在的交易所持仓做全账户 reconciliation。
+当前仍需在投入大资金前完成的运营防线：强平缓冲联动减仓、账户级 kill-switch 与报警通道。Ctrl+C 会清理本地状态并等待执行任务退出，但不会替你对已存在的交易所持仓做全账户 reconciliation。
+
+### Ledger 与笔级盈亏追踪
+
+`perp-ledger` 使用 dedicated worker thread + bounded non-blocking MPSC channel：执行热路径只复制 `ExecutionReport` 并 `try_send`，磁盘/SQLite I/O 全部在后台线程完成；通道满时丢弃事件并暴露 `dropped_events`，绝不阻塞下单状态机。
+
+核心输出：
+
+- `fills.jsonl`：笔级 fill journal，包含 action、双腿 venue/side/order id、目标/成交量、均价、手续费、滑点 bps、position-after 与 weighted-average realized gross PnL；重启时回放恢复最新仓位，容忍断电造成的最后一条 torn tail。
+- `trades.jsonl`：每个原子执行生命周期完成后的 `ArbitrageRoundTrip` 快照，包含 Open/Chase/Flatten/Close 分段、双腿汇总、`gross_pnl_usd`、`total_fee_usd`、`net_pnl_usd`、`net_bps` 与 hedged spread capture。
+- `ledger.sqlite3`（`sqlite_enabled=true` 时）：`fills`、`round_trips`、`daily_summary` 表，按 symbol/time 建索引；`query_aggregate_metrics` 可聚合累计净 PnL、胜率与成交量加权平均滑点。
+- `state_summary.json`：atomic tmp+rename 导出 metrics、账户快照与最近 50 笔 fill，可直接供 Web/监控面板消费。
+- Ctrl+C 退出时终端打印 ASCII round-trip reconciliation 表与汇总指标。
+
+live 模式下后台 account snapshot loop 会周期性调用 Binance `GET /fapi/v2/account` 与 Bybit `GET /v5/account/wallet-balance` + `/v5/position/list`，填充 used margin、available balance、交易所权威净仓位和 unrealized PnL；首次快照还会作为启动前既有持仓的 weighted-average cost basis。dry-run 不发私有账户请求，margin/balance 字段保持 `null`。
+
+配置示例：
+
+```toml
+[ledger]
+enabled = true
+directory = "state/ledger"
+channel_capacity = 4096
+jsonl_enabled = true
+sqlite_enabled = true
+sync_data = true
+state_export_interval_ms = 5000
+account_snapshot_interval_ms = 5000
+recent_fill_limit = 50
+```
+
+注意：当前策略 runner 尚未实现“价差收敛后自动双腿平仓”的调度器；ledger 已支持 Close action 与完整 round-trip 核算，现有 Open/Chase/Flatten 会正确入账。只有在仓位实际被 reduce/close 时才会产生 realized gross PnL，单纯开仓的跨所价差会作为 `hedged_spread_capture_usd` 暴露而不会虚报为已实现利润。Binance USDT 手续费会精确入账；若账户启用 BNB 等非 USDT 手续费抵扣，相关金额会以 `unconverted_fee` 原币种暴露，不会用未知汇率伪装成 USDT。
 
 ## 🚀 快速开始
 

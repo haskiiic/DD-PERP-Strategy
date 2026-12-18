@@ -1,3 +1,4 @@
+pub mod account;
 pub mod binance;
 pub mod bybit;
 pub mod common;

@@ -50,6 +50,17 @@ max_concurrent_pairs = 1
 max_executions = 0
 dry_run_scenario = "fill_all"
 
+[ledger]
+enabled = true
+directory = "state/ledger"
+channel_capacity = 4096
+jsonl_enabled = true
+sqlite_enabled = false
+sync_data = true
+state_export_interval_ms = 5000
+account_snapshot_interval_ms = 5000
+recent_fill_limit = 50
+
 [execution]
 leg_timeout_ms = 75
 chase_slippage_bps = 25

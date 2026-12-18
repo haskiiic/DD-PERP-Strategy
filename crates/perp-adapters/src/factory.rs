@@ -5,13 +5,14 @@ use std::sync::Arc;
 use tokio::task::JoinHandle;
 use tokio::time::{sleep, Duration};
 
+use crate::account::AccountSnapshotFetcher;
 use crate::binance::{
     binance_credentials_from_env, binance_execution_gateway, calibrate_binance_clock,
-    fetch_binance_instrument_filters, BinanceAdapterConfig, BINANCE_VENUE,
+    fetch_binance_instrument_filters, BinanceAccountClient, BinanceAdapterConfig, BINANCE_VENUE,
 };
 use crate::bybit::{
     bybit_credentials_from_env, bybit_execution_gateway, calibrate_bybit_clock,
-    fetch_bybit_instrument_filters, BybitAdapterConfig, BYBIT_VENUE,
+    fetch_bybit_instrument_filters, BybitAccountClient, BybitAdapterConfig, BYBIT_VENUE,
 };
 use crate::common::{AdapterError, ExecutionMode, LatencyRecorder, ServerClock, VenueCredentials};
 
@@ -20,10 +21,16 @@ use crate::common::{AdapterError, ExecutionMode, LatencyRecorder, ServerClock, V
 /// first signed order and keeps recalibrating in the background so long-running
 /// local clock drift cannot invalidate `recvWindow`; dry-run mode never needs
 /// credentials and never emits network order traffic.
+pub struct AccountSnapshotSource {
+    pub venue: String,
+    pub fetcher: Arc<dyn AccountSnapshotFetcher>,
+}
+
 pub struct ExecutionClients {
     pub binance_gateway: Arc<dyn ExecutionGateway>,
     pub bybit_gateway: Arc<dyn ExecutionGateway>,
     pub instrument_catalog: InstrumentCatalog,
+    pub account_fetchers: Vec<AccountSnapshotSource>,
     pub latency_recorder: Arc<LatencyRecorder>,
     clock_tasks: Vec<JoinHandle<()>>,
 }
@@ -149,6 +156,7 @@ pub async fn build_execution_clients(
     let mut clock_tasks = Vec::new();
 
     let binance_clock = Arc::new(ServerClock::default());
+    let mut account_fetchers = Vec::new();
     let binance_credentials = if binance_config.execution_mode == ExecutionMode::Live {
         let credentials = binance_credentials_from_env()?;
         let http = reqwest::Client::new();
@@ -158,6 +166,16 @@ pub async fn build_execution_clients(
             binance_config.rest_endpoint.clone(),
             binance_clock.clone(),
         ));
+        account_fetchers.push(AccountSnapshotSource {
+            venue: BINANCE_VENUE.into(),
+            fetcher: Arc::new(BinanceAccountClient::new(
+                http,
+                binance_config.rest_endpoint.clone(),
+                credentials.clone(),
+                binance_config.recv_window_ms,
+                binance_clock.clone(),
+            )),
+        });
         credentials
     } else {
         VenueCredentials::new("", "")
@@ -181,6 +199,17 @@ pub async fn build_execution_clients(
             bybit_config.rest_endpoint.clone(),
             bybit_clock.clone(),
         ));
+        account_fetchers.push(AccountSnapshotSource {
+            venue: BYBIT_VENUE.into(),
+            fetcher: Arc::new(BybitAccountClient::new(
+                http,
+                bybit_config.rest_endpoint.clone(),
+                bybit_config.category.clone(),
+                credentials.clone(),
+                bybit_config.recv_window_ms,
+                bybit_clock.clone(),
+            )),
+        });
         credentials
     } else {
         VenueCredentials::new("", "")
@@ -199,6 +228,7 @@ pub async fn build_execution_clients(
         binance_gateway,
         bybit_gateway,
         instrument_catalog: instrument_catalog.clone(),
+        account_fetchers,
         latency_recorder,
         clock_tasks,
     })

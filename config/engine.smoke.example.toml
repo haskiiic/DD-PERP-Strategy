@@ -48,6 +48,17 @@ max_executions = 1
 # flattened reduce-only. Set fill_all for ordinary full-fill dry-run behavior.
 dry_run_scenario = "partial_long_leg_and_timeout"
 
+[ledger]
+enabled = true
+directory = "state/smoke-ledger"
+channel_capacity = 4096
+jsonl_enabled = true
+sqlite_enabled = true
+sync_data = true
+state_export_interval_ms = 5000
+account_snapshot_interval_ms = 5000
+recent_fill_limit = 50
+
 [execution]
 leg_timeout_ms = 75
 chase_slippage_bps = 25

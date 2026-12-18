@@ -9,6 +9,7 @@ members = [
     "crates/perp-risk",
     "crates/perp-transport",
     "crates/perp-runtime",
+    "crates/perp-ledger",
     "crates/perp-engine",
 ]
 
@@ -29,6 +30,7 @@ libc = "0.2"
 perp-adapters = { path = "crates/perp-adapters" }
 perp-core = { path = "crates/perp-core" }
 perp-market-data = { path = "crates/perp-market-data" }
+perp-ledger = { path = "crates/perp-ledger" }
 perp-execution = { path = "crates/perp-execution" }
 perp-risk = { path = "crates/perp-risk" }
 perp-transport = { path = "crates/perp-transport" }

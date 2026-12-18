@@ -1,6 +1,6 @@
 use async_trait::async_trait;
 use perp_core::{
-    ExecutionReport, Instrument, OrderRequest, OrderStatus, OrderType, Side, TimeInForce,
+    ExecutionReport, Fill, Instrument, OrderRequest, OrderStatus, OrderType, Side, TimeInForce,
 };
 use perp_execution::{ExecutionError, ExecutionGateway, OrderCodec, TransportExecutionGateway};
 use perp_market_data::fast_depth::parse_decimal_fast;
@@ -197,6 +197,49 @@ fn decode_binance_order_response(value: &Value) -> Result<ExecutionReport, Execu
     let exchange_timestamp_ms = u64_field(value, "updateTime")
         .or_else(|_| u64_field(value, "transactTime"))
         .unwrap_or_else(|_| unix_time_ms());
+    let mut fills = Vec::new();
+    let mut total_fee = Decimal::ZERO;
+    if let Some(raw_fills) = value.get("fills").and_then(Value::as_array) {
+        for raw_fill in raw_fills {
+            let quantity = decimal_field(raw_fill, "qty")?;
+            let price = decimal_field(raw_fill, "price")?;
+            let fee = decimal_field(raw_fill, "commission")?;
+            // USD-M linear commissions are quote-denominated for normal accounts.
+            // Non-USDT rebate assets remain explicit in the fill journal rather
+            // than being silently converted at an unknown rate.
+            let fee_asset = raw_fill
+                .get("commissionAsset")
+                .and_then(Value::as_str)
+                .unwrap_or("USDT");
+            if fee_asset.eq_ignore_ascii_case("USDT") {
+                total_fee += fee;
+            }
+            fills.push(Fill {
+                quantity,
+                price,
+                fee,
+                fee_asset: Some(fee_asset.to_owned()),
+                liquidity: Some("taker".into()),
+                transact_time_ms: u64_field(raw_fill, "time").unwrap_or(exchange_timestamp_ms),
+            });
+        }
+    }
+
+    let average_fill_price = average_fill_price.or_else(|| {
+        let fill_qty = fills
+            .iter()
+            .fold(Decimal::ZERO, |acc, fill| acc + fill.quantity);
+        if fill_qty > Decimal::ZERO {
+            Some(
+                fills
+                    .iter()
+                    .fold(Decimal::ZERO, |acc, fill| acc + fill.quantity * fill.price)
+                    / fill_qty,
+            )
+        } else {
+            None
+        }
+    });
 
     Ok(ExecutionReport {
         client_order_id: client_order_id.to_owned(),
@@ -210,8 +253,8 @@ fn decode_binance_order_response(value: &Value) -> Result<ExecutionReport, Execu
         ordered_quantity,
         filled_quantity,
         average_fill_price,
-        total_fee: Decimal::ZERO,
-        fills: vec![],
+        total_fee,
+        fills,
         reject_reason: None,
         exchange_timestamp_ms,
         received_timestamp_ms: unix_time_ms(),
@@ -516,5 +559,30 @@ mod tests {
         let (unsigned, signature) = body.rsplit_once("&signature=").unwrap();
         assert_eq!(signature, hmac_sha256_hex("binance-secret", unsigned));
         assert!(unsigned.contains("timeInForce=IOC"));
+    }
+    #[test]
+    fn binance_result_fills_are_decoded_into_usdt_fee_and_fill_journal() {
+        let response = serde_json::json!({
+            "orderId":123458,
+            "symbol":"BTCUSDT",
+            "status":"FILLED",
+            "clientOrderId":"test-cid-fee",
+            "price":"70000.5",
+            "avgPrice":"0",
+            "origQty":"0.002",
+            "executedQty":"0.002",
+            "side":"BUY",
+            "updateTime":1700000000124u64,
+            "fills":[
+                {"price":"70000.4","qty":"0.001","commission":"0.0350014","commissionAsset":"USDT","time":1700000000124u64},
+                {"price":"70000.4","qty":"0.001","commission":"0.0350014","commissionAsset":"USDT","time":1700000000125u64}
+            ]
+        });
+        let report = decode_binance_order_response(&response).unwrap();
+        assert_eq!(report.fills.len(), 2);
+        assert_eq!(report.total_fee, dec!(0.0700028));
+        assert_eq!(report.fills[0].quantity, dec!(0.001));
+        assert_eq!(report.fills[0].liquidity.as_deref(), Some("taker"));
+        assert_eq!(report.fills[0].fee_asset.as_deref(), Some("USDT"));
     }
 }

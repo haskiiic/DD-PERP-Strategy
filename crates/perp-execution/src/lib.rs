@@ -608,6 +608,7 @@ mod tests {
                     quantity: filled,
                     price: dec!(100.0),
                     fee: Decimal::ZERO,
+                    fee_asset: None,
                     liquidity: Some("taker".into()),
                     transact_time_ms: 1,
                 }]

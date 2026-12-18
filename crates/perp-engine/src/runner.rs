@@ -12,6 +12,10 @@ use perp_execution::{
     align_order_pair_quantities, AtomicSpreadExecutor, ExecutionError, ExecutionGateway,
     PairExecutionOutcome, SpreadOrderState,
 };
+use perp_ledger::{
+    format_ascii_reconciliation, timestamp_ns, Ledger, LedgerEvent, LedgerExecutionGateway,
+    LedgerRecorder,
+};
 use perp_market_data::{MarketDataConnector, MarketDataError, MarketDataEvent};
 use perp_runtime::RuntimeError;
 use perp_strategy::{SpreadModelConfig, SpreadSignalEngine};
@@ -33,6 +37,8 @@ pub enum EngineRunError {
     Adapter(#[from] AdapterError),
     #[error("market data subscription failed: {0}")]
     MarketData(#[from] MarketDataError),
+    #[error("ledger initialization failed: {0}")]
+    Ledger(#[from] perp_ledger::LedgerError),
 }
 
 #[derive(Default)]
@@ -77,6 +83,11 @@ pub async fn run_end_to_end(config: EngineConfig) -> Result<(), EngineRunError> 
     .await?;
     let execution_clients =
         build_execution_clients(&binance_config, &bybit_config, &instrument_catalog).await?;
+    let ledger_enabled = config.ledger.enabled;
+    let ledger_directory = config.ledger.directory.clone();
+    let ledger = Ledger::start(config.ledger.clone())?;
+    let ledger_recorder = ledger.recorder();
+    let account_snapshot_interval_ms = config.ledger.account_snapshot_interval_ms;
     let (mut engine, mut market_data_rx) = Engine::new(config);
 
     let mut binance_connector = None;
@@ -114,6 +125,28 @@ pub async fn run_end_to_end(config: EngineConfig) -> Result<(), EngineRunError> 
         strategy.dry_run_scenario,
     );
 
+    let mut account_tasks = Vec::new();
+    for source in execution_clients
+        .account_fetchers
+        .iter()
+        .filter(|_| ledger_enabled)
+    {
+        let symbols = match source.venue.as_str() {
+            BINANCE_VENUE => binance_symbols.clone(),
+            BYBIT_VENUE => bybit_symbols.clone(),
+            _ => Vec::new(),
+        };
+        if symbols.is_empty() {
+            continue;
+        }
+        account_tasks.push(spawn_account_snapshot_task(
+            source.fetcher.clone(),
+            symbols,
+            Duration::from_millis(account_snapshot_interval_ms.max(250)),
+            ledger_recorder.clone(),
+        ));
+    }
+
     let mut stats = RunnerStats::default();
     let mut executions = JoinSet::new();
     let mut signal_sequence = 0u64;
@@ -129,7 +162,7 @@ pub async fn run_end_to_end(config: EngineConfig) -> Result<(), EngineRunError> 
             event = market_data_rx.recv() => {
                 let Some(event) = event else { break };
                 stats.market_events += 1;
-                let trigger_symbol = observe_event_kind(&event, &mut stats);
+                let trigger_symbol = observe_event_kind(&event, &mut stats, &ledger_recorder);
                 engine.apply_market_data(&event);
                 if let Some(symbol) = trigger_symbol {
                     let started = Instant::now();
@@ -143,6 +176,7 @@ pub async fn run_end_to_end(config: EngineConfig) -> Result<(), EngineRunError> 
                             binance_mode,
                             bybit_mode,
                             &execution_clients,
+                            &ledger_recorder,
                             &mut executions,
                             &mut stats,
                             &mut signal_sequence,
@@ -154,7 +188,7 @@ pub async fn run_end_to_end(config: EngineConfig) -> Result<(), EngineRunError> 
             }
             completion = executions.join_next(), if !executions.is_empty() => {
                 if let Some(completion) = completion {
-                    handle_execution_completion(completion, &mut stats);
+                    handle_execution_completion(completion, &mut stats, &ledger_recorder);
                 }
             }
             ctrl_c_result = &mut ctrl_c => {
@@ -168,6 +202,9 @@ pub async fn run_end_to_end(config: EngineConfig) -> Result<(), EngineRunError> 
     }
 
     println!("SHUTDOWN reason={shutdown_reason}; closing venue connectors");
+    for task in &account_tasks {
+        task.abort();
+    }
     if let Some(connector) = &binance_connector {
         let _ = connector.close().await;
     }
@@ -177,7 +214,9 @@ pub async fn run_end_to_end(config: EngineConfig) -> Result<(), EngineRunError> 
 
     while !executions.is_empty() {
         match timeout(Duration::from_millis(500), executions.join_next()).await {
-            Ok(Some(completion)) => handle_execution_completion(completion, &mut stats),
+            Ok(Some(completion)) => {
+                handle_execution_completion(completion, &mut stats, &ledger_recorder)
+            }
             Ok(None) => break,
             Err(_) => {
                 executions.abort_all();
@@ -188,6 +227,20 @@ pub async fn run_end_to_end(config: EngineConfig) -> Result<(), EngineRunError> 
 
     engine.clear_state();
     print_summary(&stats, &execution_clients);
+    match ledger.shutdown() {
+        Ok(snapshot) => {
+            if ledger_enabled {
+                print!("{}", format_ascii_reconciliation(&snapshot));
+                println!(
+                    "LEDGER_STATE path={} recent_trades={} accounts={}",
+                    ledger_directory.join("state_summary.json").display(),
+                    snapshot.recent_trades.len(),
+                    snapshot.accounts.len(),
+                );
+            }
+        }
+        Err(err) => tracing::warn!(error = %err, "ledger shutdown failed"),
+    }
     Ok(())
 }
 
@@ -204,15 +257,46 @@ fn forward_market_data(
     });
 }
 
-fn observe_event_kind(event: &MarketDataEvent, stats: &mut RunnerStats) -> Option<String> {
+fn spawn_account_snapshot_task(
+    fetcher: Arc<dyn perp_adapters::account::AccountSnapshotFetcher>,
+    symbols: Vec<String>,
+    interval: Duration,
+    recorder: LedgerRecorder,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        loop {
+            match fetcher.fetch_account_snapshots(&symbols).await {
+                Ok(snapshots) => {
+                    for snapshot in snapshots {
+                        recorder.try_send(LedgerEvent::AccountSnapshot(snapshot));
+                    }
+                }
+                Err(err) => tracing::warn!(error = %err, "account snapshot fetch failed"),
+            }
+            tokio::time::sleep(interval).await;
+        }
+    })
+}
+
+fn observe_event_kind(
+    event: &MarketDataEvent,
+    stats: &mut RunnerStats,
+    ledger_recorder: &LedgerRecorder,
+) -> Option<String> {
     match event {
         MarketDataEvent::L2Snapshot { instrument, .. }
         | MarketDataEvent::L2Delta { instrument, .. } => {
             stats.l2_events += 1;
             Some(instrument.symbol.clone())
         }
-        MarketDataEvent::MarkPrice { instrument, .. } => {
+        MarketDataEvent::MarkPrice {
+            instrument,
+            mark_price,
+            timestamp_ms,
+            ..
+        } => {
             stats.mark_events += 1;
+            ledger_recorder.record_mark_price(instrument.clone(), *mark_price, *timestamp_ms);
             Some(instrument.symbol.clone())
         }
         MarketDataEvent::Heartbeat {
@@ -413,7 +497,8 @@ fn log_quote_and_maybe_execute(
     binance_mode: ExecutionMode,
     bybit_mode: ExecutionMode,
     clients: &ExecutionClients,
-    executions: &mut JoinSet<(String, PairExecutionOutcome, Duration)>,
+    ledger_recorder: &LedgerRecorder,
+    executions: &mut JoinSet<(String, String, PairExecutionOutcome, Duration)>,
     stats: &mut RunnerStats,
     signal_sequence: &mut u64,
     last_quote_log_ms: &mut HashMap<String, u64>,
@@ -481,6 +566,7 @@ fn log_quote_and_maybe_execute(
     stats.actionable_signals += 1;
     let Some(long_gateway) = gateway_for_signal_leg(
         clients,
+        ledger_recorder,
         &long_order.instrument,
         mode_for_venue(
             long_order.instrument.venue.0.as_str(),
@@ -496,6 +582,7 @@ fn log_quote_and_maybe_execute(
     };
     let Some(short_gateway) = gateway_for_signal_leg(
         clients,
+        ledger_recorder,
         &short_order.instrument,
         mode_for_venue(
             short_order.instrument.venue.0.as_str(),
@@ -531,10 +618,11 @@ fn log_quote_and_maybe_execute(
     last_execution_ms.insert(symbol.to_owned(), now);
     let executor = AtomicSpreadExecutor::new(long_gateway, short_gateway, execution_config);
     let signal_id = evaluation.signal.signal_id.clone();
+    let round_trip_id = evaluation.signal.signal_id.clone();
     executions.spawn(async move {
         let started = Instant::now();
         let outcome = executor.execute_pair(long_order, short_order).await;
-        (signal_id, outcome, started.elapsed())
+        (signal_id, round_trip_id, outcome, started.elapsed())
     });
 }
 
@@ -552,6 +640,7 @@ fn mode_for_venue(
 
 fn gateway_for_signal_leg(
     clients: &ExecutionClients,
+    ledger_recorder: &LedgerRecorder,
     instrument: &Instrument,
     mode: ExecutionMode,
     strategy: StrategyConfig,
@@ -559,16 +648,29 @@ fn gateway_for_signal_leg(
     reference_price: Option<Decimal>,
 ) -> Option<Arc<dyn ExecutionGateway>> {
     let gateway = clients.gateway(instrument.venue.0.as_str())?;
-    if mode == ExecutionMode::DryRun
+    let gateway = if mode == ExecutionMode::DryRun
         && strategy.dry_run_scenario == DryRunScenario::PartialLongLegAndTimeout
     {
-        return Some(Arc::new(ScenarioDryRunGateway {
+        Arc::new(ScenarioDryRunGateway {
             inner: gateway,
             timeout: Duration::from_millis(leg_timeout_ms + 20),
             reference_price,
-        }));
-    }
-    Some(gateway)
+        }) as Arc<dyn ExecutionGateway>
+    } else {
+        gateway
+    };
+    let gateway = if mode == ExecutionMode::DryRun {
+        Arc::new(FeeModelingDryRunGateway {
+            inner: gateway,
+            taker_fee_rate: taker_fee(instrument.venue.0.as_str(), strategy),
+        }) as Arc<dyn ExecutionGateway>
+    } else {
+        gateway
+    };
+    Some(Arc::new(LedgerExecutionGateway::new(
+        gateway,
+        ledger_recorder.clone(),
+    )))
 }
 
 fn orders_for_signal(
@@ -583,7 +685,7 @@ fn orders_for_signal(
         Decimal::ZERO
     };
     let long = OrderRequest {
-        client_order_id: format!("d{sequence:06}l1"),
+        client_order_id: format!("s{sequence:06}l1"),
         instrument: signal.long_instrument.clone(),
         side: Side::Buy,
         order_type: OrderType::Limit,
@@ -595,7 +697,7 @@ fn orders_for_signal(
         created_at_ms: now_ms,
     };
     let short = OrderRequest {
-        client_order_id: format!("d{sequence:06}l2"),
+        client_order_id: format!("s{sequence:06}l2"),
         instrument: signal.short_instrument.clone(),
         side: Side::Sell,
         order_type: OrderType::Limit,
@@ -607,6 +709,24 @@ fn orders_for_signal(
         created_at_ms: now_ms,
     };
     (long, short)
+}
+
+struct FeeModelingDryRunGateway {
+    inner: Arc<dyn ExecutionGateway>,
+    taker_fee_rate: Decimal,
+}
+
+#[async_trait]
+impl ExecutionGateway for FeeModelingDryRunGateway {
+    async fn place_order(&self, request: OrderRequest) -> Result<ExecutionReport, ExecutionError> {
+        let mut report = self.inner.place_order(request).await?;
+        if report.total_fee == Decimal::ZERO && report.filled_quantity > Decimal::ZERO {
+            if let Some(price) = report.average_fill_price {
+                report.total_fee = report.filled_quantity * price * self.taker_fee_rate;
+            }
+        }
+        Ok(report)
+    }
 }
 
 struct ScenarioDryRunGateway {
@@ -639,30 +759,54 @@ impl ExecutionGateway for ScenarioDryRunGateway {
 }
 
 fn handle_execution_completion(
-    completion: Result<(String, PairExecutionOutcome, Duration), tokio::task::JoinError>,
+    completion: Result<(String, String, PairExecutionOutcome, Duration), tokio::task::JoinError>,
     stats: &mut RunnerStats,
+    ledger_recorder: &LedgerRecorder,
 ) {
-    let Ok((signal_id, outcome, elapsed)) = completion else {
+    let Ok((signal_id, round_trip_id, outcome, elapsed)) = completion else {
         stats.failed += 1;
         tracing::warn!("execution task join failed");
         return;
     };
     stats.executions_completed += 1;
     stats.pair_latency.record(elapsed);
+    let signed_filled = |reports: &[ExecutionReport]| {
+        reports.iter().fold(Decimal::ZERO, |acc, report| {
+            acc + match report.side {
+                Side::Buy => report.filled_quantity,
+                Side::Sell => -report.filled_quantity,
+            }
+        })
+    };
+    let leg1_filled = signed_filled(&outcome.leg1_reports).abs();
+    let leg2_filled = signed_filled(&outcome.leg2_reports).abs();
+    let fully_hedged = leg1_filled == leg2_filled && leg1_filled > Decimal::ZERO;
+    let chase_attempted = outcome
+        .deviation_log
+        .as_ref()
+        .map(|deviation| deviation.chase_attempted)
+        .unwrap_or(false);
+    let flatten_attempted = outcome
+        .deviation_log
+        .as_ref()
+        .map(|deviation| !deviation.flatten_client_order_ids.is_empty())
+        .unwrap_or(false);
+    ledger_recorder.record_pair_complete(
+        round_trip_id,
+        format!("{:?}", outcome.final_state),
+        chase_attempted,
+        flatten_attempted,
+        fully_hedged,
+        timestamp_ns(),
+    );
+    if fully_hedged {
+        stats.hedged += 1;
+    }
     match outcome.final_state {
-        SpreadOrderState::Hedged => stats.hedged += 1,
         SpreadOrderState::CoolingDown => stats.cooling_down += 1,
         SpreadOrderState::Failed => stats.failed += 1,
         _ => {}
     }
-    let leg1_filled = outcome
-        .leg1_reports
-        .iter()
-        .fold(Decimal::ZERO, |acc, report| acc + report.filled_quantity);
-    let leg2_filled = outcome
-        .leg2_reports
-        .iter()
-        .fold(Decimal::ZERO, |acc, report| acc + report.filled_quantity);
     let path = outcome
         .transitions
         .iter()
@@ -802,8 +946,8 @@ mod tests {
             created_at_ms: 1,
         };
         let (long, short) = orders_for_signal(&signal, 7, 2);
-        assert_eq!(long.client_order_id, "d000007l1");
-        assert_eq!(short.client_order_id, "d000007l2");
+        assert_eq!(long.client_order_id, "s000007l1");
+        assert_eq!(short.client_order_id, "s000007l2");
         assert_eq!(long.quantity, dec!(0.9852216748768472906403940887));
         assert_eq!(long.limit_price, Some(dec!(101.2)));
         assert_eq!(short.limit_price, Some(dec!(101.8)));
